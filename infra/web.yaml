@@ -10,6 +10,7 @@ Parameters:
   PrefixList: {Type: String}
   Prefix: {Type: String}
   Vpc: {Type: 'AWS::EC2::VPC::Id'}
+  Subnet: {Type: 'AWS::EC2::Subnet::Id'}
   Platform: {Type: String}
 Resources:
   Edge:
@@ -129,6 +130,9 @@ Resources:
       CNAMEPrefix: !Ref Prefix
       SolutionStackName: !Ref Platform
       OptionSettings:
+        - {Namespace: 'aws:ec2:vpc', OptionName: VPCId, Value: !Ref Vpc}
+        - {Namespace: 'aws:ec2:vpc', OptionName: Subnets, Value: !Ref Subnet}
+        - {Namespace: 'aws:ec2:vpc', OptionName: AssociatePublicIpAddress, Value: "true"}
         - {Namespace: 'aws:elasticbeanstalk:environment', OptionName: EnvironmentType, Value: SingleInstance}
         - {Namespace: 'aws:elasticbeanstalk:environment', OptionName: ServiceRole, Value: aws-elasticbeanstalk-service-role}
         - {Namespace: 'aws:ec2:instances', OptionName: InstanceTypes, Value: t3.micro}
