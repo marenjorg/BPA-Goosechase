@@ -1,0 +1,147 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Scout Cognito and single-instance Beanstalk behind CloudFront
+Parameters:
+  OriginKey:
+    Type: String
+    NoEcho: true
+    MinLength: 48
+  ReleaseBucket: {Type: String}
+  ReleaseKey: {Type: String}
+  PrefixList: {Type: String}
+  Prefix: {Type: String}
+  Vpc: {Type: 'AWS::EC2::VPC::Id'}
+  Platform: {Type: String}
+Resources:
+  Edge:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: BPA-Goosechase Scout
+        PriceClass: PriceClass_100
+        ViewerCertificate: {CloudFrontDefaultCertificate: true}
+        Origins:
+          - Id: scout
+            DomainName: !Sub '${Prefix}.${AWS::Region}.elasticbeanstalk.com'
+            CustomOriginConfig: {OriginProtocolPolicy: http-only, HTTPPort: 80}
+            OriginCustomHeaders:
+              - HeaderName: X-Scout-Origin
+                HeaderValue: !Ref OriginKey
+        DefaultCacheBehavior:
+          TargetOriginId: scout
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+          Compress: true
+  Users:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: Scout-BPA
+      UserPoolTier: LITE
+      UsernameAttributes: [email]
+      UsernameConfiguration: {CaseSensitive: false}
+      AutoVerifiedAttributes: [email]
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - {Name: verified_email, Priority: 1}
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+  Login:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref Users
+      Domain: !Ref Prefix
+      ManagedLoginVersion: 1
+  Client:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: ScoutWeb
+      UserPoolId: !Ref Users
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      CallbackURLs:
+        - !Sub 'https://${Edge.DomainName}/auth/callback'
+      LogoutURLs:
+        - !Sub 'https://${Edge.DomainName}/'
+  OriginAccess:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow only CloudFront origin traffic to Scout
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourcePrefixListId: !Ref PrefixList
+  WebRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ScoutRelease
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['s3:GetObject','s3:GetObjectVersion']
+                Resource:
+                  - !Sub 'arn:aws:s3:::${ReleaseBucket}/*'
+                  - !Sub 'arn:aws:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/resources/environments/*'
+              - Effect: Allow
+                Action: ['elasticbeanstalk:PutInstanceStatistics']
+                Resource: !Sub 'arn:aws:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:environment/Scout/Scout-web'
+  WebProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref WebRole]
+  Application:
+    Type: AWS::ElasticBeanstalk::Application
+    Properties: {ApplicationName: Scout}
+  Initial:
+    Type: AWS::ElasticBeanstalk::ApplicationVersion
+    Properties:
+      ApplicationName: !Ref Application
+      SourceBundle: {S3Bucket: !Ref ReleaseBucket, S3Key: !Ref ReleaseKey}
+  Site:
+    Type: AWS::ElasticBeanstalk::Environment
+    Properties:
+      ApplicationName: !Ref Application
+      VersionLabel: !Ref Initial
+      EnvironmentName: Scout-web
+      CNAMEPrefix: !Ref Prefix
+      SolutionStackName: !Ref Platform
+      OptionSettings:
+        - {Namespace: 'aws:elasticbeanstalk:environment', OptionName: EnvironmentType, Value: SingleInstance}
+        - {Namespace: 'aws:elasticbeanstalk:environment', OptionName: ServiceRole, Value: aws-elasticbeanstalk-service-role}
+        - {Namespace: 'aws:ec2:instances', OptionName: InstanceTypes, Value: t3.micro}
+        - {Namespace: 'aws:autoscaling:launchconfiguration', OptionName: IamInstanceProfile, Value: !Ref WebProfile}
+        - {Namespace: 'aws:autoscaling:launchconfiguration', OptionName: DisableIMDSv1, Value: 'true'}
+        - {Namespace: 'aws:autoscaling:launchconfiguration', OptionName: DisableDefaultEC2SecurityGroup, Value: 'true'}
+        - {Namespace: 'aws:autoscaling:launchconfiguration', OptionName: SecurityGroups, Value: !GetAtt OriginAccess.GroupId}
+        - {Namespace: 'aws:elasticbeanstalk:application:environment', OptionName: SCOUT_DATA_DIR, Value: /var/lib/scout}
+        - {Namespace: 'aws:elasticbeanstalk:application:environment', OptionName: SCOUT_SITE, Value: !Sub 'https://${Edge.DomainName}'}
+        - {Namespace: 'aws:elasticbeanstalk:application:environment', OptionName: SCOUT_ORIGIN_KEY, Value: !Ref OriginKey}
+        - {Namespace: 'aws:elasticbeanstalk:application:environment', OptionName: COGNITO_POOL_ID, Value: !Ref Users}
+        - {Namespace: 'aws:elasticbeanstalk:application:environment', OptionName: COGNITO_CLIENT_ID, Value: !Ref Client}
+        - {Namespace: 'aws:elasticbeanstalk:application:environment', OptionName: COGNITO_DOMAIN, Value: !Sub 'https://${Prefix}.auth.${AWS::Region}.amazoncognito.com'}
+Outputs:
+  URL: {Value: !Sub 'https://${Edge.DomainName}'}
+  Pool: {Value: !Ref Users}

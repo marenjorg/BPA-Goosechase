@@ -5,7 +5,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 
 const token = () => randomBytes(32).toString('hex')
-function createApp(filename) {
+function createApp(filename, auth) {
   const app = express()
   const db = new DatabaseSync(filename)
   app.locals.db = db
@@ -26,6 +26,8 @@ function createApp(filename) {
     );
   `)
   const query = sql => db.prepare(sql)
+  app.get('/health', (req,res)=>res.send('OK'))
+  if(auth) require('./auth')(app,auth)
   app.use(express.static(path.join(__dirname,'public')))
   app.use('/api', (req,res,next) => {
     res.set('Cache-Control','no-store')
@@ -37,6 +39,20 @@ function createApp(filename) {
   const validMission = m => label(m?.title,160) && Number.isInteger(m.points) && m.points>0 && m.points<=1000
   const add = (code,m) => query('INSERT INTO missions(hunt,title,points) VALUES(?,?,?)').run(code,m.title.trim(),m.points)
 
+  db.exec(`CREATE TABLE IF NOT EXISTS memberships (
+    account TEXT, hunt TEXT REFERENCES hunts, role TEXT, secret TEXT UNIQUE,
+    PRIMARY KEY (account,hunt,role)
+  )`)
+  const remember = (account,code,role,secret) => {
+    if(account) query('INSERT INTO memberships VALUES(?,?,?,?)').run(account,code,role,secret)
+  }
+  app.get('/api/session',(req,res)=>{
+    if(!req.account) return res.json({local:true})
+    const hunts=query(`SELECT h.code,h.title,m.role,p.name FROM memberships m
+      JOIN hunts h ON m.hunt=h.code LEFT JOIN players p ON p.secret=m.secret
+      WHERE m.account=? ORDER BY m.rowid DESC`).all(req.account)
+    res.json({hunts})
+  })
   app.post('/api/hunts',(req,res) => {
     const {title,missions} = req.body || {}
     if (!label(title,70) || !Array.isArray(missions) || !missions.length ||
@@ -50,19 +66,23 @@ function createApp(filename) {
     db.exec('BEGIN')
     try {
       query('INSERT INTO hunts VALUES(?,?,?)').run(code,title.trim(),secret)
+      remember(req.account,code,'host',secret)
       missions.forEach(m=>add(code,m))
       db.exec('COMMIT')
     } catch (err) {
       db.exec('ROLLBACK')
       throw err
     }
-    res.json({code,secret,title:title.trim(),role:'host'})
+    res.json({code,secret:req.account?undefined:secret,title:title.trim(),role:'host'})
   })
   app.use('/api/hunts/:code',(req,res,next)=>{
     const hunt = query('SELECT * FROM hunts WHERE code=?').get(req.params.code.toUpperCase())
     if (!hunt) return fail(res,'Hunt not found. Check your code.',404)
     req.hunt = hunt
-    const auth = req.get('Authorization') || ''
+    const role=req.get('X-Scout-Role')
+    const membership=req.account && query('SELECT secret FROM memberships WHERE account=? AND hunt=? AND role=?')
+      .get(req.account,hunt.code,role||'')
+    const auth = req.account ? 'Bearer '+(membership?.secret||'') : req.get('Authorization') || ''
     req.isHost = auth === 'Bearer '+hunt.owner
     req.player = query('SELECT id,name FROM players WHERE hunt=? AND secret=?').get(hunt.code,auth.slice(7))
     next()
@@ -72,12 +92,15 @@ function createApp(filename) {
     const name = label(req.body?.name,32)
     if (!name) return fail(res,'Enter a nickname.')
     const secret = token()
+    if(req.account && query("SELECT 1 FROM memberships WHERE account=? AND hunt=? AND role='player'").get(req.account,code))
+      return fail(res,'Already joined. Open My hunts to continue.',409)
     const result = query('INSERT OR IGNORE INTO players(hunt,name,secret) VALUES(?,?,?)').run(code,name,secret)
     if (!result.changes) return fail(res,'Nickname taken. Try another or reopen your hunt from My hunts.',409)
-    res.json({code,title,name,secret,role:'player'})
+    remember(req.account,code,'player',secret)
+    res.json({code,title,name,secret:req.account?undefined:secret,role:'player'})
   })
   app.use('/api/hunts/:code',(req,res,next)=>{
-    if (!req.isHost && !req.player) return fail(res,'Access unavailable. Use the browser you joined with.',403)
+    if (!req.isHost && !req.player) return fail(res,'Access unavailable. Open My hunts to continue.',403)
     next()
   })
   app.get('/api/hunts/:code',(req,res)=>{
@@ -128,5 +151,10 @@ if (require.main === module) {
   const dir = process.env.SCOUT_DATA_DIR || path.join(__dirname,'data')
   fs.mkdirSync(dir,{recursive:true})
   const port = Number(process.env.PORT || 3000)
-  createApp(path.join(dir,'hunts.sqlite')).listen(port,'127.0.0.1',err=>{if(err) throw err; console.log('http://127.0.0.1:'+port)})
+  const env=process.env
+  const auth=env.NODE_ENV==='production'||env.COGNITO_POOL_ID||env.SCOUT_ORIGIN_KEY ? {
+    poolId:env.COGNITO_POOL_ID, clientId:env.COGNITO_CLIENT_ID, domain:env.COGNITO_DOMAIN,
+    site:env.SCOUT_SITE, originKey:env.SCOUT_ORIGIN_KEY
+  } : null
+  createApp(path.join(dir,'hunts.sqlite'),auth).listen(port,'127.0.0.1',err=>{if(err) throw err; console.log('http://127.0.0.1:'+port)})
 }

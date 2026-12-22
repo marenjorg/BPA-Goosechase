@@ -6,7 +6,7 @@ id scout >/dev/null 2>&1 || useradd --system --home /var/lib/scout --shell /sbin
 install -d -m 700 -o scout -g scout /var/lib/scout
 install -d -m 755 /opt/scout
 release=$(mktemp -d /opt/scout/release.XXXXXXXX)
-cp -R package.json package-lock.json public server.js server.test.js "$release/"
+cp -R package.json package-lock.json public auth.js server.js server.test.js "$release/"
 chown -R scout:scout "$release"
 cd "$release"
 runuser -u scout -- npm ci --omit=dev --ignore-scripts --no-audit --no-fund

@@ -1,0 +1,52 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const {once}=require('node:events')
+const createApp=require('./server')
+test('Cognito callback, private origin, account access and logout',async t=>{
+  const site='https://example.test'
+  let nonce
+  const app=createApp(':memory:',{
+    clientId:'demo',poolId:'pool',domain:'https://login.example.test',site,originKey:'test',
+    fetch:async(_,opts)=>{
+      assert.ok(opts.body.get('code_verifier'))
+      return {ok:true,json:async()=>({id_token:'alice'})}
+    },
+    verifier:{verify:async token=>{
+      if(!['alice','bob'].includes(token)) throw Error()
+      return {sub:token,nonce,email_verified:true,exp:Date.now()/1000+3600}
+    }}
+  })
+  const server=app.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(()=>{server.close();app.locals.db.close()})
+  const base='http://127.0.0.1:'+server.address().port
+  const call=(path,cookie='',data,role='host',origin=site)=>fetch(base+path,{
+    redirect:'manual',method:data?'POST':'GET',body:JSON.stringify(data),
+    headers:{'X-Scout-Origin':'test',Origin:origin,Cookie:cookie,'Content-Type':'application/json','X-Scout-Role':role}
+  })
+  assert.equal((await fetch(base+'/')).status,403)
+  assert.equal((await call('/api/hunts','',{})).status,401)
+  const login=await call('/auth/signup')
+  const url=new URL(login.headers.get('location'))
+  assert.equal(url.pathname,'/signup')
+  nonce=url.searchParams.get('nonce')
+  const flow=login.headers.get('set-cookie').split(';')[0]
+  const callback='/auth/callback?code=x&state='
+  assert.equal((await call(callback+'x',flow)).headers.get('location'),'/#login-error')
+  const result=await call(callback+url.searchParams.get('state'),flow)
+  const cookie=result.headers.getSetCookie().find(s=>s.includes('scout=alice'))
+  assert.match(cookie,/HttpOnly; Secure; SameSite=Lax/)
+  const alice=cookie.split(';')[0], bob='__Host-scout=bob'
+  const hunt=await (await call('/api/hunts',alice,{title:'Test',missions:[{title:'leaf',points:10}]})).json()
+  assert.ok(hunt.code)
+  assert.equal(hunt.secret,undefined)
+  const path='/api/hunts/'+hunt.code
+  assert.equal((await call(path,bob)).status,403)
+  assert.equal((await call(path,alice)).status,200)
+  assert.equal((await call(path+'/join',bob,{name:'Fox'},'player','https://other.test')).status,403)
+  assert.equal((await call(path+'/join',bob,{name:'Fox'})).status,200)
+  assert.equal((await call(path,bob)).status,403)
+  assert.equal((await call(path,bob,undefined,'player')).status,200)
+  assert.equal((await (await call('/api/session',bob)).json()).hunts[0].role,'player')
+  assert.equal((await call('/auth/logout',alice,{})).status,303)
+})

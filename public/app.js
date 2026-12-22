@@ -11,7 +11,9 @@ const paths = {
 }
 const icon = (name,size=19)=>`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`
 const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-const saved = ()=>JSON.parse(localStorage.getItem('scout.hunts')||'[]')
+let accountHunts, local=false
+const saved = ()=>local ? JSON.parse(localStorage.getItem('scout.hunts')||'[]') : accountHunts
+
 const back = '<a class="back" href="#home">'+icon('back')+' Home</a>'
 const errorBox = '<p class="error" role="alert" hidden></p>'
 $('#saved').innerHTML = icon('folder')+' My hunts'
@@ -26,9 +28,11 @@ function notify(text){
 async function api(path,data,session){
   const headers={}
   const photo=data instanceof Blob
-  if(session) headers.Authorization='Bearer '+session.secret
+  if(session && local) headers.Authorization='Bearer '+session.secret
+  if(session && !local) headers['X-Scout-Role']=session.role
   if(data) headers['Content-Type']=photo?'image/jpeg':'application/json'
   const res=await fetch('/api/hunts'+path,{method:data?'POST':'GET',headers,body:photo?data:JSON.stringify(data ?? undefined)})
+  if(res.status===401) { location.replace('/#login'); location.reload(); throw Error('Please sign in again.') }
   if(!res.ok) throw Error((await res.json()).message)
   return res.headers.get('Content-Type').includes('image/')?res.blob():res.json()
 }
@@ -61,7 +65,7 @@ function home(){
 function library(){
   main.innerHTML=`<div class="narrow">${back}<h1>My hunts</h1><section class="card">
     ${saved().map(x=>`<a class="item row" href="#${x.code}/${x.role}"><div class="grow"><h3>${esc(x.title)}</h3>
-    <p>${x.code} · ${esc(x.name||'Host')}</p></div>${icon('arrow')}</a>`).join('')||'<p>No hunts saved in this browser yet.</p>'}
+    <p>${x.code} · ${esc(x.name||'Host')}</p></div>${icon('arrow')}</a>`).join('')||'<p>No hunts yet.</p>'}
     </section><div class="tabs"><a class="btn primary" href="#join">Join a hunt</a><a class="btn" href="#create">Create a hunt</a></div></div>`
 }
 function field(remove=true){
@@ -79,7 +83,7 @@ function setup(create,code=''){
     <label>Hunt code<input required maxlength="6" minlength="6" name="code" value="${esc(code)}" placeholder="ABC123" autocapitalize="characters"></label>
     <label>Nickname<input required maxlength="32" name="name" placeholder="Blue Fox"></label>
     <p>Use a nickname and keep people and personal details out of your photos.</p>`}
-    <small>Your access is saved in this browser on this device.</small>${errorBox}
+    <small>${local?'Your access is saved in this browser on this device.':'This hunt will appear in My hunts when you sign in.'}</small>${errorBox}
     <button type="submit" class="primary">${create?'Create':'Join'} hunt ${icon('arrow')}</button>
   </form></div>`
   if(create){
@@ -93,10 +97,11 @@ function setup(create,code=''){
   formAction($('form'),async data=>{
     const key=String(data.get('code')).trim().toUpperCase()
     if(!create && !/^[A-Z0-9]{6}$/.test(key)) throw Error('Enter a six-character code.')
-    if(!create && saved().some(x=>x.code===key && x.role==='player')) throw Error('Already joined in this browser. Open My hunts to continue.')
+    if(!create && saved().some(x=>x.code===key && x.role==='player')) throw Error('Already joined. Open My hunts to continue.')
     const session=create?await api('',{title:data.get('title'),missions:data.getAll('mission').map((title,i)=>({title,points:+data.getAll('points')[i]}))})
       :await api('/'+key+'/join',{name:data.get('name')})
-    localStorage.setItem('scout.hunts',JSON.stringify([session,...saved()]))
+    if(local) localStorage.setItem('scout.hunts',JSON.stringify([session,...saved()]))
+    else accountHunts.unshift(session)
     location.hash=session.code+'/'+session.role
   })
 }
@@ -226,5 +231,39 @@ function route(){
   refresh()
   timer=setInterval(()=>{if(!document.hidden && !modal.open) refresh()},5000)
 }
-window.onhashchange=route
-route()
+
+function welcome(){
+  main.innerHTML=`<section class="welcome">
+    <div class="intro"><div class="tag">${icon('camera')} Photo scavenger hunts</div>
+      <h1>Find it.<br>Snap it.</h1>
+      <p>Collect clues, share photos and earn points.</p></div>
+    <div class="card stack">
+      <div class="icon green">${icon('flag',28)}</div>
+      <h2>Welcome to Scout</h2>
+      <p>Sign in to join a hunt or create one for your class.</p>
+      ${location.hash==='#login-error'?'<p role="alert" class="error">Sign-in didn’t finish. Please try again and verify your email.</p>':''}
+      <a class="btn primary" href="/auth/login">Log in ${icon('arrow')}</a>
+      <a class="btn ghost" href="/auth/signup">Create account</a>
+      <small>Use your email to sign up. You’ll receive a verification code from Amazon Cognito.</small>
+    </div></section>`
+}
+async function start(){
+  const nav=$('#saved')
+  nav.hidden=true
+  try {
+    const response=await fetch('/api/session',{cache:'no-store'})
+    if(response.status===401) return welcome()
+    if(!response.ok) throw Error()
+    const data=await response.json()
+    local=!!data.local
+    accountHunts=data.hunts||[]
+    nav.hidden=false
+    if(!local) nav.insertAdjacentHTML('afterend','<form method="post" action="/auth/logout"><button class="ghost">Log out</button></form>')
+    window.onhashchange=route
+    route()
+  }catch{
+    main.innerHTML='<div class="card stack"><h2>Unable to reach Scout</h2><a class="btn" href="/">Try again</a></div>'
+  }
+}
+window.addEventListener('pageshow',e=>{if(e.persisted) location.reload()})
+start()
