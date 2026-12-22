@@ -1,6 +1,10 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Scout Cognito and single-instance Beanstalk behind CloudFront
 Parameters:
+  EnvironmentId:
+    Type: String
+    Default: e-hagzdwecah
+    Description: Beanstalk environment ID used to scope access to runtime artifacts
   OriginKey:
     Type: String
     NoEcho: true
@@ -105,10 +109,12 @@ Resources:
                 Action: ['s3:GetObject','s3:GetObjectVersion']
                 Resource:
                   - !Sub 'arn:aws:s3:::${ReleaseBucket}/Scout/*'
-                  - !Sub 'arn:aws:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/resources/environments/*'
+                  - !Sub 'arn:aws:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/resources/environments/${EnvironmentId}/*'
               - Effect: Allow
                 Action: ['elasticbeanstalk:PutInstanceStatistics']
-                Resource: !Sub 'arn:aws:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:environment/Scout/Scout-web'
+                Resource:
+                  - !Sub 'arn:aws:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:environment/Scout/Scout-web'
+                  - !Sub 'arn:aws:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:application/Scout'
   WebProfile:
     Type: AWS::IAM::InstanceProfile
     Properties:
