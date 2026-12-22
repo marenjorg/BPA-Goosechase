@@ -1,0 +1,46 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const {once} = require('node:events')
+const createApp = require('./server')
+
+test('Two players, host permissions, photo privacy and scoring',async t=>{
+  const app=createApp(':memory:')
+  const server=app.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(()=>{server.close(); app.locals.db.close()})
+  const url='http://127.0.0.1:'+server.address().port+'/api/hunts'
+  async function call(path,user,data,status=200){
+    const raw=Buffer.isBuffer(data)
+    const res=await fetch(url+path,{
+      method:data?'POST':'GET',
+      headers:{Authorization:'Bearer '+user?.secret,'Content-Type':raw?'image/jpeg':'application/json'},
+      body:raw?data:JSON.stringify(data ?? undefined)
+    })
+    assert.equal(res.status,status,path)
+    return res.headers.get('Content-Type').includes('image/')?Buffer.from(await res.arrayBuffer()):res.json()
+  }
+  const mission={title:'Find a leaf',points:40}
+  await call('',null,{title:'Trees',missions:[]},400)
+  const host=await call('',null,{title:'Trees',missions:[mission]})
+  const path='/'+host.code
+  await call(path,null,null,403)
+  const a=await call(path+'/join',null,{name:'Fox'})
+  const b=await call(path+'/join',null,{name:'Bear'})
+  await call(path+'/join',null,{name:'fox'},409)
+  await call(path+'/missions',a,mission,403)
+  await call(path+'/missions',host,{title:'Find bark',points:10})
+  const {missions}=await call(path,host)
+  assert.equal(missions.length,2)
+  const upload=path+'/photos/'+missions[0].id
+  await call(upload,b,Buffer.from('invalid'),400)
+  const jpeg=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z','base64')
+  await call(upload,b,jpeg)
+  await call(upload,b,jpeg,409)
+  const {players}=await call(path,host)
+  assert.deepEqual(players.map(p=>[p.name,p.score,p.completed.length]),[['Bear',40,1],['Fox',0,0]])
+  assert.equal((await call(path,a)).players.length,1)
+  const photo=path+'/photos/'+players[0].id+'/'+missions[0].id
+  await call(photo,a,null,404)
+  assert.deepEqual(await call(photo,b),jpeg)
+  assert.deepEqual(await call(photo,host),jpeg)
+})

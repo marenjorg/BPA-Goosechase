@@ -1,0 +1,147 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private Scout demo with GitHub main deployments in the default VPC
+Parameters:
+  Connection:
+    Type: String
+    Description: Available AWS CodeConnections GitHub connection ARN
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+Resources:
+  Artifacts:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Status: Enabled
+            ExpirationInDays: 14
+  PrivateAccess:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: No inbound connections - use SSM port forwarding
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ReadArtifacts
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub '${Artifacts.Arn}/*'
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+  Server:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal: {Timeout: PT10M}
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: t3.micro
+      IamInstanceProfile: !Ref Profile
+      SecurityGroups: [!Ref PrivateAccess]
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 10, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+      Tags:
+        - {Key: Name, Value: !Ref 'AWS::StackName'}
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -e
+          trap '/opt/aws/bin/cfn-signal -e $? --stack ${AWS::StackName} --resource Server --region ${AWS::Region}' EXIT
+          dnf install -y nodejs24 nodejs24-npm unzip
+          node --version
+          npm --version
+          systemctl enable --now amazon-ssm-agent
+          mkdir -p /opt/scout-source
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/codepipeline/${AWS::StackName}'
+      RetentionInDays: 7
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codepipeline.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: DeployScout
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [codeconnections:UseConnection, codestar-connections:UseConnection]
+                Resource: !Ref Connection
+              - Effect: Allow
+                Action: [s3:GetBucketVersioning, s3:GetBucketLocation, s3:GetBucketAcl, s3:ListBucket]
+                Resource: !GetAtt Artifacts.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:PutObjectAcl]
+                Resource: !Sub '${Artifacts.Arn}/*'
+              - Effect: Allow
+                Action: [ec2:DescribeInstances, ssm:DescribeInstanceInformation, ssm:ListCommandInvocations, ssm:GetCommandInvocation, ssm:CancelCommand]
+                Resource: '*'
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Server}'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents, logs:CreateLogGroup]
+                Resource: !GetAtt Logs.Arn
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: !Ref AWS::StackName
+      PipelineType: V2
+      ExecutionMode: QUEUED
+      RoleArn: !GetAtt PipelineRole.Arn
+      ArtifactStore: {Type: S3, Location: !Ref Artifacts}
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: GitHub
+              ActionTypeId: {Category: Source, Owner: AWS, Provider: CodeStarSourceConnection, Version: '1'}
+              Configuration:
+                ConnectionArn: !Ref Connection
+                FullRepositoryId: marenjorg/BPA-Goosechase
+                BranchName: main
+                DetectChanges: 'true'
+              OutputArtifacts: [{Name: Source}]
+        - Name: Deploy
+          Actions:
+            - Name: ScoutEC2
+              ActionTypeId: {Category: Deploy, Owner: AWS, Provider: EC2, Version: '1'}
+              InputArtifacts: [{Name: Source}]
+              Configuration:
+                InstanceType: EC2
+                InstanceTagKey: Name
+                InstanceTagValue: !Ref AWS::StackName
+                TargetDirectory: /opt/scout-source
+                PostScript: deploy.sh
+Outputs:
+  InstanceId: {Value: !Ref Server}
+  PipelineName: {Value: !Ref Pipeline}

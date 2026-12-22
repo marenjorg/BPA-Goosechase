@@ -1,0 +1,230 @@
+const $ = s => document.querySelector(s)
+const main = $('main'), modal = $('dialog')
+const paths = {
+  folder:'M3 6q0-2 2-2h5l3 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2Z',
+  camera:'M2 9q0-2 2-2h3l2-3h6l2 3h3q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+  arrow:'M4 12h16m-7-7 7 7-7 7',
+  back:'M20 12H4m7-7-7 7 7 7',
+  flag:'M5 22V4q4-3 8-1t8 0v11q-4 2-8 0t-8 1',
+  plus:'M12 4v16M4 12h16',
+  x:'M5 5l14 14M5 19 19 5'
+}
+const icon = (name,size=19)=>`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`
+const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const saved = ()=>JSON.parse(localStorage.getItem('scout.hunts')||'[]')
+const back = '<a class="back" href="#home">'+icon('back')+' Home</a>'
+const errorBox = '<p class="error" role="alert" hidden></p>'
+$('#saved').innerHTML = icon('folder')+' My hunts'
+let timer, messageTimer, view, tab, current, revision=0
+function notify(text){
+  const el=$('#toast')
+  el.textContent=text
+  el.hidden=false
+  clearTimeout(messageTimer)
+  messageTimer=setTimeout(()=>el.hidden=true,3500)
+}
+async function api(path,data,session){
+  const headers={}
+  const photo=data instanceof Blob
+  if(session) headers.Authorization='Bearer '+session.secret
+  if(data) headers['Content-Type']=photo?'image/jpeg':'application/json'
+  const res=await fetch('/api/hunts'+path,{method:data?'POST':'GET',headers,body:photo?data:JSON.stringify(data ?? undefined)})
+  if(!res.ok) throw Error((await res.json()).message)
+  return res.headers.get('Content-Type').includes('image/')?res.blob():res.json()
+}
+function formAction(form,action){
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    const button=form.querySelector('button[type=submit]')
+    const error=form.querySelector('.error')
+    button.disabled=true
+    error.hidden=true
+    try{await action(new FormData(form))}
+    catch(err){error.hidden=false;error.textContent=err.message}
+    finally{button.disabled=false}
+  }
+}
+function home(){
+  main.innerHTML=`<section class="hero"><div>
+    <div class="tag">${icon('camera')} Photo scavenger hunts</div>
+    <h1>Find it.<br>Snap it.</h1><p>Complete missions and earn points.</p>
+  </div></section>
+  <div class="grid">
+    <section class="card"><div class="icon">${icon('camera',27)}</div>
+    <h2>Join a hunt</h2><p>Enter your teacher’s code to start playing.</p>
+    <a href="#join" class="btn primary">Join a hunt ${icon('arrow')}</a></section>
+    <section class="card"><div class="icon green">${icon('flag',27)}</div>
+    <h2>Host a hunt</h2><p>Create missions and follow your class on a live leaderboard.</p>
+    <a href="#create" class="btn">${icon('plus')} Create a hunt</a></section>
+  </div>`
+}
+function library(){
+  main.innerHTML=`<div class="narrow">${back}<h1>My hunts</h1><section class="card">
+    ${saved().map(x=>`<a class="item row" href="#${x.code}/${x.role}"><div class="grow"><h3>${esc(x.title)}</h3>
+    <p>${x.code} · ${esc(x.name||'Host')}</p></div>${icon('arrow')}</a>`).join('')||'<p>No hunts saved in this browser yet.</p>'}
+    </section><div class="tabs"><a class="btn primary" href="#join">Join a hunt</a><a class="btn" href="#create">Create a hunt</a></div></div>`
+}
+function field(remove=true){
+  return `<div class="field"><label>Mission<input name="mission" placeholder="Find something red" maxlength="160" required></label>
+    <label>Points<input name="points" type="number" min="1" max="1000" value="100" required></label>
+    ${remove?`<button type="button" class="remove" aria-label="Remove mission">${icon('x')}</button>`:''}</div>`
+}
+function setup(create,code=''){
+  main.innerHTML=`<div class="narrow">${back}<h1>${create?'Create':'Join'} a hunt</h1>
+  <form class="stack card">${create?`
+    <label>Hunt name<input required maxlength="70" name="title" placeholder="Campus explorers"></label>
+    <div class="stack" id="missions">${field(false)}</div>
+    <button class="ghost" type="button" id="more">${icon('plus')} Add mission</button>
+    <p>Share the code after creating your hunt. You can add more missions later.</p>`:`
+    <label>Hunt code<input required maxlength="6" minlength="6" name="code" value="${esc(code)}" placeholder="ABC123" autocapitalize="characters"></label>
+    <label>Nickname<input required maxlength="32" name="name" placeholder="Blue Fox"></label>
+    <p>Use a nickname and keep people and personal details out of your photos.</p>`}
+    <small>Your access is saved in this browser on this device.</small>${errorBox}
+    <button type="submit" class="primary">${create?'Create':'Join'} hunt ${icon('arrow')}</button>
+  </form></div>`
+  if(create){
+    $('#more').onclick=()=>{
+      if($('#missions').childElementCount>=50) return notify('Add more after creating the hunt.')
+      $('#missions').insertAdjacentHTML('beforeend',field())
+      $('#missions').lastElementChild.querySelector('input').focus()
+    }
+    $('#missions').onclick=e=>e.target.closest('.remove')?.parentElement.remove()
+  }
+  formAction($('form'),async data=>{
+    const key=String(data.get('code')).trim().toUpperCase()
+    if(!create && !/^[A-Z0-9]{6}$/.test(key)) throw Error('Enter a six-character code.')
+    if(!create && saved().some(x=>x.code===key && x.role==='player')) throw Error('Already joined in this browser. Open My hunts to continue.')
+    const session=create?await api('',{title:data.get('title'),missions:data.getAll('mission').map((title,i)=>({title,points:+data.getAll('points')[i]}))})
+      :await api('/'+key+'/join',{name:data.get('name')})
+    localStorage.setItem('scout.hunts',JSON.stringify([session,...saved()]))
+    location.hash=session.code+'/'+session.role
+  })
+}
+const count = (items,label)=>items.length+' '+label+(items.length===1?'':'s')
+function board(hunt){
+  const {players,missions,code,host,title}=hunt
+  const me=players[0]
+  const joined=saved().some(x=>x.code===code && x.role==='player')
+  main.innerHTML=`${back}<div class="banner row"><div class="grow">
+    <div class="tag">${host?'Host dashboard':esc(me.name)}</div><h1>${esc(title)}</h1>
+    <p>${host?count(players,'player')+' · '+count(missions,'mission'):me.completed.length+' of '+missions.length+' completed · '+me.score+' points'}</p></div>
+    ${host?`<button class="badge" id="copy" title="Copy code">Hunt code <strong>${code}</strong> Copy</button>
+    <a class="btn" href="#${joined?code+'/player':'join/'+code}">${joined?'Player view':'Join as player'}</a>`:''}</div>
+    ${host?`<div class="tabs">${['Leaderboard','Missions','Photos'].map(t=>`<button data-tab="${t}" class="${tab===t?'':'tab'}">${t}</button>`).join('')}</div>`:''}
+    <section class="card" id="panel"></section>`
+  if(host) $('#copy').onclick=async()=>{
+    try{await navigator.clipboard.writeText(code);notify('Code copied')}catch{notify('Hunt code '+code)}
+  }
+  document.querySelectorAll('[data-tab]').forEach(btn=>btn.onclick=()=>{tab=btn.dataset.tab;board(hunt)})
+  const panel=$('#panel')
+  if(tab==='Leaderboard'){
+    panel.innerHTML=`<div class="row"><h3>Standings</h3><small>Updates every 5 seconds</small></div>`+
+    (players.map((p,i)=>`<div class="item row"><strong>#${1+players.findIndex(a=>a.score===p.score && a.completed.length===p.completed.length)}</strong>
+      <div class="grow">${esc(p.name)}</div><small>${p.completed.length}/${missions.length} done</small><span class="score">${p.score} pts</span></div>`).join('')||
+      '<p class="item">Share the hunt code to see players here.</p>')
+  }else if(tab==='Photos'){
+    panel.innerHTML=players.flatMap(p=>p.completed.map(id=>`<div class="item row"><div class="grow"><h3>${esc(p.name)}</h3><p>${esc(missions.find(m=>m.id===id).title)}</p></div>
+      <button data-view="${p.id}/${id}">View photo</button></div>`)).join('')||'<p>Submitted photos will appear here.</p>'
+  }else{
+    panel.innerHTML=`<div class="row"><h3>Missions</h3>${host?'<button id="add">+ Add mission</button>':''}</div>`+
+      missions.map((m,i)=>`<div class="item row"><strong>${i+1}</strong><div class="grow">${esc(m.title)}<br><span class="score">${m.points} pts</span></div>
+      ${host?`<small>${players.filter(p=>p.completed.includes(m.id)).length} completed</small>`:me.completed.includes(m.id)?
+        `<button class="ghost" data-view="${me.id}/${m.id}">✓ View photo</button>`:
+        `<button class="primary" data-upload="${m.id}">${icon('camera')} Add photo</button>`}</div>`).join('')
+    if(host) $('#add').onclick=()=>openForm('Add mission',field(false),'Add mission',data=>api('/'+code+'/missions',{title:data.get('mission'),points:+data.get('points')},current))
+  }
+  panel.onclick=e=>{
+    const b=e.target.closest('button')
+    if(b?.dataset.view) showPhoto(b.dataset.view)
+    if(b?.dataset.upload) upload(missions.find(m=>m.id===+b.dataset.upload))
+  }
+}
+function openForm(title,body,submit,save){
+  modal.innerHTML=`<form class="stack"><h3>${esc(title)}</h3>${body}${errorBox}
+    <div class="row"><button class="ghost" type="button">Cancel</button><button type="submit" class="primary">${submit}</button></div></form>`
+  modal.querySelector('.ghost').onclick=()=>modal.close()
+  formAction(modal.querySelector('form'),async data=>{
+    await save(data)
+    modal.close()
+    await refresh(true)
+  })
+  modal.showModal()
+}
+function upload(mission){
+  let jpeg
+  openForm(mission.title,`<p>Choose a photo of the object. Avoid faces and personal information.</p>
+    <input type="file" aria-label="Photo" accept="image/*" required><img hidden alt="Photo preview">`,'Submit photo',async()=>{
+      if(!jpeg) throw Error('Wait for the photo preview.')
+      await api('/'+current.code+'/photos/'+mission.id,jpeg,current)
+      notify('Mission complete! +'+mission.points+' points')
+    })
+  const input=modal.querySelector('input'), preview=modal.querySelector('img'), error=modal.querySelector('.error')
+  input.onchange=async()=>{
+    jpeg=null
+    error.hidden=preview.hidden=true
+    const file=input.files[0]
+    if(!file) return
+    input.disabled=true
+    try{
+      const bitmap=await createImageBitmap(file)
+      const canvas=document.createElement('canvas')
+      const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height))
+      canvas.width=Math.max(1,Math.round(bitmap.width*scale))
+      canvas.height=Math.max(1,Math.round(bitmap.height*scale))
+      canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height)
+      bitmap.close()
+      jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.82))
+      if(!jpeg) throw Error()
+      preview.src=URL.createObjectURL(jpeg)
+      preview.hidden=false
+    }catch{
+      error.textContent='Could not read this image. Try a JPEG or PNG.'
+      error.hidden=false
+      input.value=''
+    }finally{input.disabled=false}
+  }
+}
+modal.onclose=()=>{
+  const url=modal.querySelector('img')?.src
+  if(url) URL.revokeObjectURL(url)
+}
+async function showPhoto(path){
+  const session=current
+  try{
+    const blob=await api('/'+session.code+'/photos/'+path,null,session)
+    if(session!==current || modal.open) return
+    modal.innerHTML='<div class="stack"><img alt="Submitted photo"><button>Close</button></div>'
+    modal.querySelector('img').src=URL.createObjectURL(blob)
+    modal.querySelector('button').onclick=()=>modal.close()
+    modal.showModal()
+  }catch(err){notify(err.message)}
+}
+async function refresh(force=false){
+  const request=++revision
+  try{
+    const next=await api('/'+current.code,null,current)
+    if(request!==revision) return
+    if(force || JSON.stringify(next)!==JSON.stringify(view)) board(next)
+    view=next
+  }catch(err){
+    if(request===revision) notify(err.message)
+  }
+}
+function route(){
+  clearInterval(timer)
+  revision++
+  modal.close()
+  current=view=null
+  window.scrollTo(0,0)
+  const [page,role]=location.hash.slice(1).split('/')
+  if(page==='saved') return library()
+  if(page==='join'||page==='create') return setup(page==='create',role)
+  current=saved().find(x=>x.code===page && x.role===role)
+  if(!current) return home()
+  main.innerHTML=back+'<p>Loading hunt…</p>'
+  tab=role==='host'?'Leaderboard':'Missions'
+  refresh()
+  timer=setInterval(()=>{if(!document.hidden && !modal.open) refresh()},5000)
+}
+window.onhashchange=route
+route()
