@@ -1,12 +1,18 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Private Scout demo with GitHub main deployments in the default VPC
+Description: Scout pipeline with a private EC2 fallback and optional Beanstalk deployment
 Parameters:
+  DeployTarget:
+    Type: String
+    Default: Private
+    AllowedValues: [Private, Beanstalk]
   Connection:
     Type: String
     Description: Available AWS CodeConnections GitHub connection ARN
   Image:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+Conditions:
+  WebDeployment: !Equals [!Ref DeployTarget, Beanstalk]
 Resources:
   Artifacts:
     Type: AWS::S3::Bucket
@@ -102,13 +108,29 @@ Resources:
                 Action: ['s3:GetObject', 's3:GetObjectVersion', 's3:PutObject', 's3:PutObjectAcl']
                 Resource: !Sub '${Artifacts.Arn}/*'
               - Effect: Allow
-                Action: ['ec2:DescribeInstances', 'ssm:DescribeInstanceInformation', 'ssm:ListCommandInvocations', 'ssm:GetCommandInvocation', 'ssm:CancelCommand']
+                Action: ['ec2:DescribeInstances','ec2:DescribeInstanceStatus','ec2:DescribeLaunchTemplates','ec2:DescribeLaunchTemplateVersions','ec2:DescribeSecurityGroups','elasticbeanstalk:Describe*','elasticbeanstalk:List*','autoscaling:Describe*','cloudformation:DescribeStacks','cloudformation:DescribeStackResources','cloudformation:GetTemplate','cloudformation:ListStackResources','elasticloadbalancing:Describe*','ssm:DescribeInstanceInformation','ssm:ListCommandInvocations','ssm:GetCommandInvocation']
                 Resource: '*'
+              - !If
+                - WebDeployment
+                - Effect: Allow
+                  Action: ['elasticbeanstalk:CreateApplicationVersion','elasticbeanstalk:UpdateEnvironment']
+                  Resource:
+                    - !Sub 'arn:aws:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:application/Scout'
+                    - !Sub 'arn:aws:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:applicationversion/Scout/*'
+                    - !Sub 'arn:aws:elasticbeanstalk:${AWS::Region}:${AWS::AccountId}:environment/Scout/Scout-web'
+                - Effect: Allow
+                  Action: ssm:SendCommand
+                  Resource:
+                    - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Server}'
+                    - !Sub 'arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript'
               - Effect: Allow
-                Action: ssm:SendCommand
+                Action: ['s3:GetBucketLocation','s3:GetBucketPolicy','s3:GetBucketAcl','s3:ListBucket']
+                Resource: !Sub 'arn:aws:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}'
+              - Effect: Allow
+                Action: ['s3:GetObject','s3:PutObject','s3:GetObjectVersion']
                 Resource:
-                  - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Server}'
-                  - !Sub 'arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript'
+                  - !Sub 'arn:aws:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/Scout/*'
+                  - !Sub 'arn:aws:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/resources/environments/*'
               - Effect: Allow
                 Action: ['logs:CreateLogStream', 'logs:PutLogEvents', 'logs:CreateLogGroup']
                 Resource: !GetAtt Logs.Arn
@@ -133,15 +155,21 @@ Resources:
               OutputArtifacts: [{Name: Source}]
         - Name: Deploy
           Actions:
-            - Name: ScoutEC2
-              ActionTypeId: {Category: Deploy, Owner: AWS, Provider: EC2, Version: '1'}
-              InputArtifacts: [{Name: Source}]
-              Configuration:
-                InstanceType: EC2
-                InstanceTagKey: Name
-                InstanceTagValue: !Ref AWS::StackName
-                TargetDirectory: /opt/scout-source
-                PostScript: deploy.sh
+            - !If
+              - WebDeployment
+              - Name: ScoutWeb
+                ActionTypeId: {Category: Deploy, Owner: AWS, Provider: ElasticBeanstalk, Version: '1'}
+                InputArtifacts: [{Name: Source}]
+                Configuration: {ApplicationName: Scout, EnvironmentName: Scout-web}
+              - Name: ScoutEC2
+                ActionTypeId: {Category: Deploy, Owner: AWS, Provider: EC2, Version: '1'}
+                InputArtifacts: [{Name: Source}]
+                Configuration:
+                  InstanceType: EC2
+                  InstanceTagKey: Name
+                  InstanceTagValue: !Ref AWS::StackName
+                  TargetDirectory: /opt/scout-source
+                  PostScript: deploy.sh
 Outputs:
   InstanceId: {Value: !Ref Server}
   PipelineName: {Value: !Ref Pipeline}

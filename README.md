@@ -1,6 +1,6 @@
 # BPA-Goosechase / Scout
 
-Local photo scavenger hunt prototype. Use Node.js 24. From the repository root run `npm ci` on a fresh checkout, then `npm start`. Open http://127.0.0.1:3000 in a browser. Run `npm test` for an isolated two-player integration test.
+Photo scavenger hunt prototype. Local development uses anonymous browser profiles. The deployed site uses verified Cognito accounts. Use Node.js 24. From the repository root run `npm ci` on a fresh checkout, then `npm start`. Open http://127.0.0.1:3000 in a browser. Run `npm test` for isolated hunt and authentication tests.
 
 ## Try a hunt
 
@@ -13,16 +13,18 @@ Local photo scavenger hunt prototype. Use Node.js 24. From the repository root r
 
 Express serves the web UI and API. SQLite stores hunts, players and JPEG submissions in data/hunts.sqlite. The browser resizes photos to at most 1600 pixels on the long edge and re-encodes them before uploading. Each browser profile stores access tokens in local storage, with one player per hunt. Clearing site data loses access. Anyone using the same browser profile can reopen its saved hunts.
 
-Use sample photos only. This development server listens on loopback, so phones and other computers cannot join. There are no teacher accounts, password recovery, photo moderation, or automatic deletion. Before a classroom pilot, add authentication, upload validation, retention and deletion controls, and review school privacy requirements.
+## Scout on AWS
 
-For a future AWS deployment, move structured data to PostgreSQL on RDS and photos to a private S3 bucket. Run the Express service behind HTTPS with managed secrets. No AWS resources are required or created here.
+Visit the HTTPS URL from the Scout-Web stack output. Select **Create account**, enter an email and password on Cognito, and enter the emailed verification code. Use **Log in** to return or recover a password. My hunts follows the account across devices. Anyone who verifies an email can currently host or join with a code. Hosts can review submissions only in their own hunts. Use **Log out** before leaving a shared computer.
 
-## AWS demo
+The production Procfile requires Cognito settings. Scout uses the authorization code flow with PKCE, a state check, a nonce, and a short-lived secure HttpOnly cookie. The server checks the ID token against the configured pool and app client. Passwords are entered only at Cognito. Local development does not connect to the production database.
 
-The CloudFormation template in infra/scout.yaml expects a default VPC with outbound Internet and an existing GitHub connection. Main pushes trigger CodePipeline. The deployment script tests the release before switching the service, then checks the homepage. Review all changes before merging to main because deploy.sh runs as root.
+### Deployment
 
-The app listens on loopback. With an authorized AWS CLI profile and Session Manager plugin, substitute the instance ID from stack outputs and run
+* The Scout-Web stack uses infra/web.yaml for Cognito, CloudFront, and the Scout-web single-instance Node.js 24 Elastic Beanstalk environment in Ohio. CloudFront redirects viewer HTTP to HTTPS and disables caching. The origin uses HTTP restricted by the CloudFront prefix list and an origin header. Keep the origin key out of Git and logs.
+* The BPA-Goosechase stack uses infra/scout.yaml. DeployTarget=Beanstalk directs the GitHub main pipeline to Scout-web. The predeploy hook runs tests and prepares /var/lib/scout. A code push does not update CloudFormation templates automatically.
+* The original private EC2 instance is a separate fallback. DeployTarget=Private requires starting that instance. Its database is independent.
 
-    aws ssm start-session --region us-east-2 --target INSTANCE_ID --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["3000"],"localPortNumber":["8080"]}'
+### Demo limits
 
-Open http://127.0.0.1:8080 in your browser while the session is running. Data in /var/lib/scout survives deployments but is lost when the instance is replaced or terminated. Back up any needed data first. To retire the demo, empty the stack artifact bucket and delete the CloudFormation stack. The GitHub connection is managed separately.
+Use sample data only. SQLite and uploaded photos survive ordinary in-place deployments on the same instance but can be lost on replacement or termination. Back up the database before infrastructure changes. Before classroom use, add durable storage, teacher approval, photo review and deletion policies, enforce upload limits per account, and secure the origin with TLS.

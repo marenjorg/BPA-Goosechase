@@ -51,7 +51,7 @@ function formAction(form,action){
 function home(){
   main.innerHTML=`<section class="hero"><div>
     <div class="tag">${icon('camera')} Photo scavenger hunts</div>
-    <h1>Find it.<br>Snap it.</h1><p>Complete missions and earn points.</p>
+    <h1>Find it. <br>Snap it.</h1><p>Complete missions and earn points.</p>
   </div></section>
   <div class="grid">
     <section class="card"><div class="icon">${icon('camera',27)}</div>
@@ -235,7 +235,7 @@ function route(){
 function welcome(){
   main.innerHTML=`<section class="welcome">
     <div class="intro"><div class="tag">${icon('camera')} Photo scavenger hunts</div>
-      <h1>Find it.<br>Snap it.</h1>
+      <h1>Find it. <br>Snap it.</h1>
       <p>Collect clues, share photos and earn points.</p></div>
     <div class="card stack">
       <div class="icon green">${icon('flag',28)}</div>

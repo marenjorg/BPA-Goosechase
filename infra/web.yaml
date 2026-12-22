@@ -103,7 +103,7 @@ Resources:
               - Effect: Allow
                 Action: ['s3:GetObject','s3:GetObjectVersion']
                 Resource:
-                  - !Sub 'arn:aws:s3:::${ReleaseBucket}/*'
+                  - !Sub 'arn:aws:s3:::${ReleaseBucket}/Scout/*'
                   - !Sub 'arn:aws:s3:::elasticbeanstalk-${AWS::Region}-${AWS::AccountId}/resources/environments/*'
               - Effect: Allow
                 Action: ['elasticbeanstalk:PutInstanceStatistics']
