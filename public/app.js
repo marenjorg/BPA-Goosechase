@@ -134,8 +134,18 @@ function board(hunt){
       <div class="grow">${esc(p.name)}${p.school&&p.school!=='Unaffiliated'?`<br><small>${esc(p.school)}</small>`:''}</div><small>${p.completed.length}/${missions.length} done</small><span class="score">${p.score} pts</span></div>`).join('')||
       '<p class="item">Share the hunt code to see players here.</p>')
   }else if(tab==='Photos'){
-    panel.innerHTML=players.flatMap(p=>p.completed.map(id=>`<div class="item row"><div class="grow"><h3>${esc(p.name)}</h3><p>${esc(missions.find(m=>m.id===id).title)}</p></div>
-      <button data-view="${p.id}/${id}">View photo</button></div>`)).join('')||'<p>Submitted photos will appear here.</p>'
+    panel.classList.add('photo-grid')
+    panel.innerHTML=players.flatMap(p=>p.completed.map(id=>`
+      <article class="photo-tile">
+        <button class="photo-preview" data-view="${p.id}/${id}" aria-label="Enlarge photo from ${esc(p.name)}">
+          <img hidden alt="">
+          <span>Loading preview…</span>
+        </button>
+        <h3>${esc(p.name)}</h3>
+        <p>${esc(missions.find(m=>m.id===id).title)}</p>
+      </article>`)).join('')||'<p>Submitted photos will appear here.</p>'
+    const session=current
+    for (const preview of panel.querySelectorAll('.photo-preview')) loadPhotoPreview(preview,session)
   }else{
     panel.innerHTML=`<div class="row"><h3>Missions</h3>${host?'<button id="add">+ Add mission</button>':''}</div>`+
       missions.map((m,i)=>`<div class="item row"><strong>${i+1}</strong><div class="grow">${esc(m.title)}<br><span class="score">${m.points} pts</span></div>
@@ -196,14 +206,32 @@ function upload(mission){
   }
 }
 modal.onclose=()=>{
+  modal.classList.remove('photo-viewer')
   const url=modal.querySelector('img')?.src
   if(url) URL.revokeObjectURL(url)
+}
+async function loadPhotoPreview(button,session){
+  const img=button.querySelector('img'), caption=button.querySelector('span')
+  try{
+    const blob=await api('/'+session.code+'/photos/'+button.dataset.view,null,session)
+    if(!button.isConnected || session!==current) return
+    const url=URL.createObjectURL(blob)
+    img.src=url
+    try{
+      await img.decode()
+      img.hidden=false
+      caption.hidden=true
+    }finally{URL.revokeObjectURL(url)}
+  }catch{
+    caption.textContent='Preview unavailable. Open photo'
+  }
 }
 async function showPhoto(path){
   const session=current
   try{
     const blob=await api('/'+session.code+'/photos/'+path,null,session)
     if(session!==current || modal.open) return
+    modal.classList.add('photo-viewer')
     modal.innerHTML='<div class="stack"><img alt="Submitted photo"><button>Close</button></div>'
     modal.querySelector('img').src=URL.createObjectURL(blob)
     modal.querySelector('button').onclick=()=>modal.close()
