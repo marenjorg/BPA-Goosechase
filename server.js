@@ -26,6 +26,12 @@ function createApp(filename, auth) {
     );
   `)
   const query = sql => db.prepare(sql)
+  if (!query('PRAGMA table_info(players)').all().some(column => column.name === 'school')) {
+    db.exec('ALTER TABLE players ADD COLUMN school TEXT')
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS account_profiles (
+    account TEXT PRIMARY KEY NOT NULL, first_name TEXT NOT NULL, last_name TEXT NOT NULL
+  )`)
   app.get('/health', (req,res)=>res.send('OK'))
   if(auth) require('./auth')(app,auth)
   app.use(express.static(path.join(__dirname,'public')))
@@ -51,7 +57,21 @@ function createApp(filename, auth) {
     const hunts=query(`SELECT h.code,h.title,m.role,p.name FROM memberships m
       JOIN hunts h ON m.hunt=h.code LEFT JOIN players p ON p.secret=m.secret
       WHERE m.account=? ORDER BY m.rowid DESC`).all(req.account)
-    res.json({hunts})
+    const profile = query('SELECT first_name, last_name FROM account_profiles WHERE account=?').get(req.account)
+    res.json({hunts, profileComplete:!!profile})
+  })
+  app.post('/api/profile',(req,res)=>{
+    if (!req.account) return fail(res,'Sign in to save a profile.',401)
+    const first = label(req.body?.firstName,80)
+    const last = label(req.body?.lastName,80)
+    if (!first || !last) return fail(res,'Enter your first and last name.')
+    query('INSERT OR IGNORE INTO account_profiles VALUES(?,?,?)').run(req.account,first,last)
+    res.json({ok:true})
+  })
+  app.use('/api/hunts',(req,res,next)=>{
+    if (req.account && !query('SELECT 1 FROM account_profiles WHERE account=?').get(req.account))
+      return fail(res,'Complete your account profile first.',403)
+    next()
   })
   app.post('/api/hunts',(req,res) => {
     const {title,missions} = req.body || {}
@@ -91,10 +111,12 @@ function createApp(filename, auth) {
     const {code,title} = req.hunt
     const name = label(req.body?.name,32)
     if (!name) return fail(res,'Enter a nickname.')
+    const school = label(req.body?.school,120)
+    if (!school) return fail(res,'Enter your school or select “I’m not affiliated with a school.”')
     const secret = token()
     if(req.account && query("SELECT 1 FROM memberships WHERE account=? AND hunt=? AND role='player'").get(req.account,code))
       return fail(res,'Already joined. Open My hunts to continue.',409)
-    const result = query('INSERT OR IGNORE INTO players(hunt,name,secret) VALUES(?,?,?)').run(code,name,secret)
+    const result = query('INSERT OR IGNORE INTO players(hunt,name,secret,school) VALUES(?,?,?,?)').run(code,name,secret,school)
     if (!result.changes) return fail(res,'Nickname taken. Try another or reopen your hunt from My hunts.',409)
     remember(req.account,code,'player',secret)
     res.json({code,title,name,secret:req.account?undefined:secret,role:'player'})
@@ -106,7 +128,7 @@ function createApp(filename, auth) {
   app.get('/api/hunts/:code',(req,res)=>{
     const {code,title} = req.hunt
     const missions = query('SELECT id,title,points FROM missions WHERE hunt=? ORDER BY id').all(code)
-    const players = query('SELECT id,name FROM players WHERE hunt=? AND (? OR id=?)').all(code,+req.isHost,req.player?.id||0)
+    const players = query('SELECT id,name,school FROM players WHERE hunt=? AND (? OR id=?)').all(code,+req.isHost,req.player?.id||0)
     for (const player of players) {
       player.completed = query('SELECT mission FROM photos WHERE player=?').all(player.id).map(x=>x.mission)
       player.score = missions.reduce((sum,m)=>sum+(player.completed.includes(m.id)?m.points:0),0)

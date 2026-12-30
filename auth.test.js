@@ -37,16 +37,23 @@ test('Cognito callback, private origin, account access and logout',async t=>{
   const cookie=result.headers.getSetCookie().find(s=>s.includes('scout=alice'))
   assert.match(cookie,/HttpOnly; Secure; SameSite=Lax/)
   const alice=cookie.split(';')[0], bob='__Host-scout=bob'
+  assert.equal((await call('/api/hunts',alice,{})).status,403)
+  assert.equal((await call('/api/profile',alice,{firstName:'Alice'})).status,400)
+  for (const [account,firstName] of [[alice,'Alice'],[bob,'Bob']]) {
+    assert.equal((await call('/api/profile',account,{firstName,lastName:'Tester'})).status,200)
+    assert.equal((await (await call('/api/session',account)).json()).profileComplete,true)
+  }
   const hunt=await (await call('/api/hunts',alice,{title:'Test',missions:[{title:'leaf',points:10}]})).json()
   assert.ok(hunt.code)
   assert.equal(hunt.secret,undefined)
   const path='/api/hunts/'+hunt.code
   assert.equal((await call(path,bob)).status,403)
   assert.equal((await call(path,alice)).status,200)
-  assert.equal((await call(path+'/join',bob,{name:'Fox'},'player','https://other.test')).status,403)
-  assert.equal((await call(path+'/join',bob,{name:'Fox'})).status,200)
+  assert.equal((await call(path+'/join',bob,{name:'Fox',school:'Central High'},'player','https://other.test')).status,403)
+  assert.equal((await call(path+'/join',bob,{name:'Fox',school:'Central High'})).status,200)
   assert.equal((await call(path,bob)).status,403)
   assert.equal((await call(path,bob,undefined,'player')).status,200)
+  assert.equal((await (await call(path,alice)).json()).players[0].school,'Central High')
   assert.equal((await (await call('/api/session',bob)).json()).hunts[0].role,'player')
   assert.equal((await call('/auth/logout',alice,{})).status,303)
 })

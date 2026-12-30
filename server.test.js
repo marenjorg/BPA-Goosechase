@@ -24,9 +24,10 @@ test('Two players, host permissions, photo privacy and scoring',async t=>{
   const host=await call('',null,{title:'Trees',missions:[mission]})
   const path='/'+host.code
   await call(path,null,null,403)
-  const a=await call(path+'/join',null,{name:'Fox'})
-  const b=await call(path+'/join',null,{name:'Bear'})
-  await call(path+'/join',null,{name:'fox'},409)
+  await call(path+'/join',null,{name:'Fox'},400)
+  const a=await call(path+'/join',null,{name:'Fox',school:'Central High'})
+  const b=await call(path+'/join',null,{name:'Bear',school:'Unaffiliated'})
+  await call(path+'/join',null,{name:'fox',school:'Central High'},409)
   await call(path+'/missions',a,mission,403)
   await call(path+'/missions',host,{title:'Find bark',points:10})
   const {missions}=await call(path,host)

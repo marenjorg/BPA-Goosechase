@@ -82,6 +82,9 @@ function setup(create,code=''){
     <p>Share the code after creating your hunt. You can add more missions later.</p>`:`
     <label>Hunt code<input required maxlength="6" minlength="6" name="code" value="${esc(code)}" placeholder="ABC123" autocapitalize="characters"></label>
     <label>Nickname<input required maxlength="32" name="name" placeholder="Blue Fox"></label>
+    <label>School<input id="school" name="school" maxlength="120" required placeholder="School name"></label>
+    <label class="check-option"><input type="checkbox" id="no-school"> I’m not affiliated with a school</label>
+    <small>Your hunt host can see your school.</small>
     <p>Use a nickname and keep people and personal details out of your photos.</p>`}
     <small>${local?'Your access is saved in this browser on this device.':'This hunt will appear in My hunts when you sign in.'}</small>${errorBox}
     <button type="submit" class="primary">${create?'Create':'Join'} hunt ${icon('arrow')}</button>
@@ -94,12 +97,15 @@ function setup(create,code=''){
     }
     $('#missions').onclick=e=>e.target.closest('.remove')?.parentElement.remove()
   }
-  formAction($('form'),async data=>{
+  if (!create) $('#no-school').onchange = event => {
+    $('#school').disabled = event.target.checked
+  }
+  formAction(main.querySelector('form'),async data=>{
     const key=String(data.get('code')).trim().toUpperCase()
     if(!create && !/^[A-Z0-9]{6}$/.test(key)) throw Error('Enter a six-character code.')
     if(!create && saved().some(x=>x.code===key && x.role==='player')) throw Error('Already joined. Open My hunts to continue.')
     const session=create?await api('',{title:data.get('title'),missions:data.getAll('mission').map((title,i)=>({title,points:+data.getAll('points')[i]}))})
-      :await api('/'+key+'/join',{name:data.get('name')})
+      :await api('/'+key+'/join',{name:data.get('name'),school:data.get('school')??'Unaffiliated'})
     if(local) localStorage.setItem('scout.hunts',JSON.stringify([session,...saved()]))
     else accountHunts.unshift(session)
     location.hash=session.code+'/'+session.role
@@ -125,7 +131,7 @@ function board(hunt){
   if(tab==='Leaderboard'){
     panel.innerHTML=`<div class="row"><h3>Standings</h3><small>Updates every 5 seconds</small></div>`+
     (players.map((p,i)=>`<div class="item row"><strong>#${1+players.findIndex(a=>a.score===p.score && a.completed.length===p.completed.length)}</strong>
-      <div class="grow">${esc(p.name)}</div><small>${p.completed.length}/${missions.length} done</small><span class="score">${p.score} pts</span></div>`).join('')||
+      <div class="grow">${esc(p.name)}${p.school&&p.school!=='Unaffiliated'?`<br><small>${esc(p.school)}</small>`:''}</div><small>${p.completed.length}/${missions.length} done</small><span class="score">${p.score} pts</span></div>`).join('')||
       '<p class="item">Share the hunt code to see players here.</p>')
   }else if(tab==='Photos'){
     panel.innerHTML=players.flatMap(p=>p.completed.map(id=>`<div class="item row"><div class="grow"><h3>${esc(p.name)}</h3><p>${esc(missions.find(m=>m.id===id).title)}</p></div>
@@ -247,6 +253,24 @@ function welcome(){
       <small>Use your email to sign up. You’ll receive a verification code from Amazon Cognito.</small>
     </div></section>`
 }
+function profileSetup(){
+  main.innerHTML=`<div class="narrow"><h1>Finish setting up your account</h1>
+    <form class="card stack">
+      <p>Add your name to your Scout account.</p>
+      <label>First name<input name="firstName" autocomplete="given-name" maxlength="80" required></label>
+      <label>Last name<input name="lastName" autocomplete="family-name" maxlength="80" required></label>
+      ${errorBox}
+      <button type="submit" class="primary">Continue</button>
+    </form></div>`
+  formAction(main.querySelector('form'),async data=>{
+    const response=await fetch('/api/profile',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(Object.fromEntries(data))
+    })
+    if(!response.ok) throw Error((await response.json()).message)
+    location.reload()
+  })
+}
 async function start(){
   const nav=$('#saved')
   nav.hidden=true
@@ -257,8 +281,9 @@ async function start(){
     const data=await response.json()
     local=!!data.local
     accountHunts=data.hunts||[]
-    nav.hidden=false
     if(!local) nav.insertAdjacentHTML('afterend','<form method="post" action="/auth/logout"><button class="ghost">Log out</button></form>')
+    if(!local && !data.profileComplete) return profileSetup()
+    nav.hidden=false
     window.onhashchange=route
     route()
   }catch{
