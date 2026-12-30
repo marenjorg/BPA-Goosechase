@@ -5,7 +5,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 
 const token = () => randomBytes(32).toString('hex')
-function createApp(filename, auth, externalDatabase) {
+function createApp(filename, auth, externalDatabase, photoStorage) {
   const app = express()
   const store = externalDatabase || sqlite(filename)
   const db = store.db
@@ -154,15 +154,27 @@ function createApp(filename, auth, externalDatabase) {
     const img = req.body
     if (!Buffer.isBuffer(img) || img.length<100 || img.readUIntBE(0,3)!==0xffd8ff || img.readUInt16BE(img.length-2)!==0xffd9)
       return fail(res,'Choose a JPEG photo.')
-    const result = await store.run('INSERT INTO photos VALUES(?,?,?) ON CONFLICT DO NOTHING', req.player.id,mission.id,img)
+    let result
+    if (photoStorage) {
+      const key = 'submissions/'+token()+'.jpg'
+      await photoStorage.put(key,img)
+      result = await store.run(
+        'INSERT INTO photos(player,mission,object_key) VALUES(?,?,?) ON CONFLICT DO NOTHING',
+        req.player.id,mission.id,key
+      )
+      if (!result.changes) await photoStorage.remove(key).catch(err=>console.error('Photo cleanup failed',err.name))
+    } else {
+      result = await store.run('INSERT INTO photos(player,mission,image) VALUES(?,?,?) ON CONFLICT DO NOTHING',req.player.id,mission.id,img)
+    }
     if (!result.changes) return fail(res,'Already submitted.',409)
     res.json({ok:true})
   })
   app.get('/api/hunts/:code/photos/:player/:mission',async(req,res)=>{
-    const photo = await store.get(`SELECT image FROM photos JOIN players ON players.id=player
+    const photo = await store.get(`SELECT ${photoStorage?'image,object_key':'image'} FROM photos JOIN players ON players.id=player
       WHERE hunt=? AND player=? AND mission=? AND (?=1 OR player=?)`, req.hunt.code,numericId(req.params.player),numericId(req.params.mission),+req.isHost,req.player?.id||0)
     if (!photo) return fail(res,'Photo unavailable.',404)
-    res.set('X-Content-Type-Options','nosniff').type('jpeg').send(Buffer.from(photo.image))
+    const bytes = photo.object_key ? await photoStorage.get(photo.object_key) : photo.image
+    res.set('X-Content-Type-Options','nosniff').type('jpeg').send(Buffer.from(bytes))
   })
   app.use((err,req,res,next)=>{
     if (err.status===413) return fail(res,'File too large. Try a smaller photo.',413)
@@ -182,5 +194,6 @@ if (require.main === module) {
     poolId:env.COGNITO_POOL_ID, clientId:env.COGNITO_CLIENT_ID, domain:env.COGNITO_DOMAIN,
     site:env.SCOUT_SITE, originKey:env.SCOUT_ORIGIN_KEY
   } : null
-  createApp(path.join(dir,'hunts.sqlite'),auth,fromEnvironment()).listen(port,'127.0.0.1',err=>{if(err) throw err; console.log('http://127.0.0.1:'+port)})
+  const photoStorage = env.SCOUT_PHOTO_BUCKET ? require('./photo-storage')(env.SCOUT_PHOTO_BUCKET) : null
+  createApp(path.join(dir,'hunts.sqlite'),auth,fromEnvironment(),photoStorage).listen(port,'127.0.0.1',err=>{if(err) throw err; console.log('http://127.0.0.1:'+port)})
 }
