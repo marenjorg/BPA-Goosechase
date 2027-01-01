@@ -42,6 +42,7 @@ async function main() {
     await client.query('GRANT USAGE ON SCHEMA public TO scout_web')
     await client.query('GRANT SELECT, INSERT ON hunts,missions,players,photos,memberships,account_profiles TO scout_web')
     await client.query('GRANT DELETE ON memberships TO scout_web')
+    await client.query('GRANT UPDATE (account_type) ON account_profiles TO scout_web')
     await client.query('GRANT USAGE ON SEQUENCE missions_id_seq,players_id_seq TO scout_web')
     const counts = {}
     const hasSchool = sqlite.prepare('PRAGMA table_info(players)').all().some(c=>c.name==='school')

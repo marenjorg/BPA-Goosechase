@@ -23,3 +23,5 @@ CREATE TABLE IF NOT EXISTS memberships (
 CREATE TABLE IF NOT EXISTS account_profiles (
   account text PRIMARY KEY, first_name text NOT NULL, last_name text NOT NULL
 );
+
+ALTER TABLE account_profiles ADD COLUMN IF NOT EXISTS account_type text CHECK (account_type IN ('player','admin'));

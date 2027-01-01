@@ -33,6 +33,9 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
   db.exec(`CREATE TABLE IF NOT EXISTS account_profiles (
     account TEXT PRIMARY KEY NOT NULL, first_name TEXT NOT NULL, last_name TEXT NOT NULL
   )`)
+  if (!db.prepare("PRAGMA table_info(account_profiles)").all().some(column => column.name === "account_type")) {
+    db.exec("ALTER TABLE account_profiles ADD COLUMN account_type TEXT CHECK (account_type IN ('player','admin'))")
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS memberships (
     account TEXT, hunt TEXT REFERENCES hunts, role TEXT, secret TEXT UNIQUE,
     PRIMARY KEY (account,hunt,role)
@@ -62,15 +65,19 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     const hunts=await store.all(`SELECT h.code,h.title,m.role,p.name FROM memberships m
       JOIN hunts h ON m.hunt=h.code LEFT JOIN players p ON p.secret=m.secret
       WHERE m.account=? ORDER BY h.title, h.code, m.role`, req.account)
-    const profile = await store.get('SELECT first_name, last_name FROM account_profiles WHERE account=?', req.account)
-    res.json({hunts, profileComplete:!!profile})
+    const profile = await store.get('SELECT first_name, last_name, account_type FROM account_profiles WHERE account=?', req.account)
+    res.json({hunts, profile, profileComplete:!!profile?.account_type})
   })
   app.post('/api/profile',async(req,res)=>{
     if (!req.account) return fail(res,'Sign in to save a profile.',401)
     const first = label(req.body?.firstName,80)
     const last = label(req.body?.lastName,80)
     if (!first || !last) return fail(res,'Enter your first and last name.')
-    await store.run('INSERT INTO account_profiles VALUES(?,?,?) ON CONFLICT DO NOTHING', req.account,first,last)
+    const accountType = req.body?.accountType
+    if (!['player','admin'].includes(accountType)) return fail(res,'Choose Player or Admin.')
+    await store.run(`INSERT INTO account_profiles(account,first_name,last_name,account_type) VALUES(?,?,?,?)
+      ON CONFLICT(account) DO UPDATE SET account_type=excluded.account_type
+      WHERE account_profiles.account_type IS NULL`, req.account,first,last,accountType)
     res.json({ok:true})
   })
   app.use('/api/hunts',async(req,res,next)=>{
@@ -79,6 +86,10 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     next()
   })
   app.post('/api/hunts',async(req,res) => {
+    if (req.account) {
+      const profile = await store.get('SELECT account_type FROM account_profiles WHERE account=?',req.account)
+      if (profile?.account_type !== 'admin') return fail(res,'An Admin account is required to create a hunt.',403)
+    }
     const {title,missions} = req.body || {}
     if (!label(title,70) || !Array.isArray(missions) || !missions.length ||
         missions.length>50 || !missions.every(validMission)) return fail(res,'Check the hunt name, missions and points.')

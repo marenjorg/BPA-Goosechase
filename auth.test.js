@@ -40,9 +40,12 @@ test('Cognito callback, private origin, account access and logout',async t=>{
   assert.equal((await call('/api/hunts',alice,{})).status,403)
   assert.equal((await call('/api/profile',alice,{firstName:'Alice'})).status,400)
   for (const [account,firstName] of [[alice,'Alice'],[bob,'Bob']]) {
-    assert.equal((await call('/api/profile',account,{firstName,lastName:'Tester'})).status,200)
+    assert.equal((await call('/api/profile',account,{firstName,lastName:'Tester',accountType:firstName==='Alice'?'admin':'player'})).status,200)
     assert.equal((await (await call('/api/session',account)).json()).profileComplete,true)
   }
+  assert.equal((await call('/api/hunts',bob,{title:'Denied',missions:[{title:'leaf',points:10}]})).status,403)
+  await call('/api/profile',bob,{firstName:'Bob',lastName:'Tester',accountType:'admin'})
+  assert.equal((await call('/api/hunts',bob,{})).status,403)
   const hunt=await (await call('/api/hunts',alice,{title:'Test',missions:[{title:'leaf',points:10}]})).json()
   assert.ok(hunt.code)
   assert.equal(hunt.secret,undefined)

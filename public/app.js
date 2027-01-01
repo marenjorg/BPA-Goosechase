@@ -48,6 +48,8 @@ function formAction(form,action){
     finally{button.disabled=false}
   }
 }
+let isAdmin=false
+const canHost=()=>local || isAdmin
 function home(){
   main.innerHTML=`<section class="hero"><div>
     <div class="tag">${icon('camera')} Photo scavenger hunts</div>
@@ -57,16 +59,16 @@ function home(){
     <section class="card"><div class="icon">${icon('camera',27)}</div>
     <h2>Join a hunt</h2><p>Enter your teacher’s code to start playing.</p>
     <a href="#join" class="btn primary">Join a hunt ${icon('arrow')}</a></section>
-    <section class="card"><div class="icon green">${icon('flag',27)}</div>
+    ${canHost()?`<section class="card"><div class="icon green">${icon('flag',27)}</div>
     <h2>Host a hunt</h2><p>Create missions and follow your class on a live leaderboard.</p>
-    <a href="#create" class="btn">${icon('plus')} Create a hunt</a></section>
+    <a href="#create" class="btn">${icon('plus')} Create a hunt</a></section>`:''}
   </div>`
 }
 function library(){
   main.innerHTML=`<div class="narrow">${back}<h1>My hunts</h1><section class="card">
     ${saved().map(x=>`<a class="item row" href="#${x.code}/${x.role}"><div class="grow"><h3>${esc(x.title)}</h3>
     <p>${x.code} · ${esc(x.name||'Host')}</p></div>${icon('arrow')}</a>`).join('')||'<p>No hunts yet.</p>'}
-    </section><div class="tabs"><a class="btn primary" href="#join">Join a hunt</a><a class="btn" href="#create">Create a hunt</a></div></div>`
+    </section><div class="tabs"><a class="btn primary" href="#join">Join a hunt</a>${canHost()?'<a class="btn" href="#create">Create a hunt</a>':''}</div></div>`
 }
 function field(remove=true){
   return `<div class="field"><label>Mission<input name="mission" placeholder="Find something red" maxlength="160" required></label>
@@ -257,6 +259,7 @@ function route(){
   window.scrollTo(0,0)
   const [page,role]=location.hash.slice(1).split('/')
   if(page==='saved') return library()
+  if(page==='create' && !canHost()) return home()
   if(page==='join'||page==='create') return setup(page==='create',role)
   current=saved().find(x=>x.code===page && x.role===role)
   if(!current) return home()
@@ -274,19 +277,21 @@ function welcome(){
     <div class="card stack">
       <div class="icon green">${icon('flag',28)}</div>
       <h2>Welcome to Scout</h2>
-      <p>Sign in to join a hunt or create one for your class.</p>
+      <p>Sign in to your Player or Admin account.</p>
       ${location.hash==='#login-error'?'<p role="alert" class="error">Sign-in didn’t finish. Please try again and verify your email.</p>':''}
       <a class="btn primary" href="/auth/login">Log in ${icon('arrow')}</a>
       <a class="btn ghost" href="/auth/signup">Create account</a>
       <small>Use your email to sign up. You’ll receive a verification code from Amazon Cognito.</small>
     </div></section>`
 }
-function profileSetup(){
+function profileSetup(profile){
   main.innerHTML=`<div class="narrow"><h1>Finish setting up your account</h1>
     <form class="card stack">
       <p>Add your name to your Scout account.</p>
-      <label>First name<input name="firstName" autocomplete="given-name" maxlength="80" required></label>
-      <label>Last name<input name="lastName" autocomplete="family-name" maxlength="80" required></label>
+      <label>First name<input name="firstName" autocomplete="given-name" maxlength="80" value="${esc(profile?.first_name||'')}" required></label>
+      <label>Last name<input name="lastName" autocomplete="family-name" maxlength="80" value="${esc(profile?.last_name||'')}" required></label>
+      <label>Account type<select name="accountType" required><option value="">Choose an account type</option><option value="player">Player / Student</option><option value="admin">Admin / Teacher</option></select></label>
+      <small>Players join hunts. Admins can also create and host hunts.</small>
       ${errorBox}
       <button type="submit" class="primary">Continue</button>
     </form></div>`
@@ -310,7 +315,8 @@ async function start(){
     local=!!data.local
     accountHunts=data.hunts||[]
     if(!local) nav.insertAdjacentHTML('afterend','<form method="post" action="/auth/logout"><button class="ghost">Log out</button></form>')
-    if(!local && !data.profileComplete) return profileSetup()
+    if(!local && !data.profileComplete) return profileSetup(data.profile)
+    isAdmin=data.profile?.account_type==='admin'
     nav.hidden=false
     window.onhashchange=route
     route()

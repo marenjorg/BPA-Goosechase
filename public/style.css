@@ -89,3 +89,5 @@ nav form button{padding:8px;font-size:14px}.logo{font-size:24px}#saved{font-size
 .photo-preview img[hidden]{display:none}
 .photo-viewer{width:min(920px,95vw);max-height:95vh}
 .photo-viewer img{width:100%;max-height:76vh;object-fit:contain}
+
+select{font:inherit;color:inherit;padding:10px;border:1px solid var(--line);border-radius:8px;background:white}
