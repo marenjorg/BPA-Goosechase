@@ -17,7 +17,7 @@ const saved = ()=>local ? JSON.parse(localStorage.getItem('scout.hunts')||'[]') 
 const back = '<a class="back" href="#home">'+icon('back')+' Home</a>'
 const errorBox = '<p class="error" role="alert" hidden></p>'
 $('#saved').innerHTML = icon('folder')+' My hunts'
-let timer, messageTimer, view, tab, current, revision=0
+let timer, messageTimer, view, tab, selectedPlayer, current, revision=0
 function notify(text){
   const el=$('#toast')
   el.textContent=text
@@ -25,16 +25,17 @@ function notify(text){
   clearTimeout(messageTimer)
   messageTimer=setTimeout(()=>el.hidden=true,3500)
 }
-async function api(path,data,session){
+async function api(path,data,session,comment){
   const headers={}
   const photo=data instanceof Blob
   if(session && local) headers.Authorization='Bearer '+session.secret
   if(session && !local) headers['X-Scout-Role']=session.role
-  if(data) headers['Content-Type']=photo?'image/jpeg':'application/json'
+  if(data) headers['Content-Type']=photo?data.type:'application/json'
+  if(comment) headers['X-Scout-Comment']=encodeURIComponent(comment)
   const res=await fetch('/api/hunts'+path,{method:data?'POST':'GET',headers,body:photo?data:JSON.stringify(data ?? undefined)})
   if(res.status===401) { location.replace('/#login'); location.reload(); throw Error('Please sign in again.') }
   if(!res.ok) throw Error((await res.json()).message)
-  return res.headers.get('Content-Type').includes('image/')?res.blob():res.json()
+  return /^(image|video)\//.test(res.headers.get('Content-Type'))?res.blob():res.json()
 }
 function formAction(form,action){
   form.onsubmit=async e=>{
@@ -115,7 +116,7 @@ function setup(create,code=''){
 }
 const count = (items,label)=>items.length+' '+label+(items.length===1?'':'s')
 function board(hunt){
-  const {players,missions,code,host,title}=hunt
+  const {players,missions,submissions,code,host,title}=hunt
   const me=players[0]
   const joined=saved().some(x=>x.code===code && x.role==='player')
   main.innerHTML=`${back}<div class="banner row"><div class="grow">
@@ -123,41 +124,56 @@ function board(hunt){
     <p>${host?count(players,'player')+' · '+count(missions,'mission'):me.completed.length+' of '+missions.length+' completed · '+me.score+' points'}</p></div>
     ${host?`<button class="badge" id="copy" title="Copy code">Hunt code <strong>${code}</strong> Copy</button>
     <a class="btn" href="#${joined?code+'/player':'join/'+code}">${joined?'Player view':'Join as player'}</a>`:''}</div>
-    ${host?`<div class="tabs">${['Leaderboard','Missions','Photos'].map(t=>`<button data-tab="${t}" class="${tab===t?'':'tab'}">${t}</button>`).join('')}</div>`:''}
+    ${host?`<div class="tabs">${['Leaderboard','Missions','Submissions'].map(t=>`<button data-tab="${t}" class="${tab===t?'':'tab'}">${t}</button>`).join('')}</div>`:''}
     <section class="card" id="panel"></section>`
   if(host) $('#copy').onclick=async()=>{
     try{await navigator.clipboard.writeText(code);notify('Code copied')}catch{notify('Hunt code '+code)}
   }
-  document.querySelectorAll('[data-tab]').forEach(btn=>btn.onclick=()=>{tab=btn.dataset.tab;board(hunt)})
+  document.querySelectorAll('[data-tab]').forEach(btn=>btn.onclick=()=>{tab=btn.dataset.tab;selectedPlayer=null;board(hunt)})
   const panel=$('#panel')
   if(tab==='Leaderboard'){
     panel.innerHTML=`<div class="row"><h3>Standings</h3><small>Updates every 5 seconds</small></div>`+
     (players.map((p,i)=>`<div class="item row"><strong>#${1+players.findIndex(a=>a.score===p.score && a.completed.length===p.completed.length)}</strong>
-      <div class="grow">${esc(p.name)}${p.school&&p.school!=='Unaffiliated'?`<br><small>${esc(p.school)}</small>`:''}</div><small>${p.completed.length}/${missions.length} done</small><span class="score">${p.score} pts</span></div>`).join('')||
+      <div class="grow"><button class="ghost" data-player="${p.id}">${esc(p.name)}</button>${p.school&&p.school!=='Unaffiliated'?`<br><small>${esc(p.school)}</small>`:''}</div><small>${p.completed.length}/${missions.length} done</small><span class="score">${p.score} pts</span></div>`).join('')||
       '<p class="item">Share the hunt code to see players here.</p>')
-  }else if(tab==='Photos'){
-    panel.classList.add('photo-grid')
-    panel.innerHTML=players.flatMap(p=>p.completed.map(id=>`
-      <article class="photo-tile">
-        <button class="photo-preview" data-view="${p.id}/${id}" aria-label="Enlarge photo from ${esc(p.name)}">
-          <img hidden alt="">
-          <span>Loading preview…</span>
-        </button>
-        <h3>${esc(p.name)}</h3>
-        <p>${esc(missions.find(m=>m.id===id).title)}</p>
-      </article>`)).join('')||'<p>Submitted photos will appear here.</p>'
+  }else if(tab==='Submissions'){
+    const entries=selectedPlayer?submissions.filter(entry=>entry.player===selectedPlayer):submissions
+    const playerNames=new Map(players.map(player=>[player.id,player.name]))
+    const missionTitles=new Map(missions.map(mission=>[mission.id,mission.title]))
+    panel.innerHTML=`<h3>${selectedPlayer?esc(playerNames.get(selectedPlayer))+'’s submissions':'Submissions'}</h3>
+      ${selectedPlayer?'<button class="ghost" data-all>Show all submissions</button>':''}
+      <div class="photo-grid">${entries.map(entry=>{
+        const path=entry.player+'/'+entry.mission
+        const video=entry.media_type.startsWith('video/')
+        const time=entry.submitted_at?new Date(entry.submitted_at).toLocaleString():'Time unavailable'
+        return `<article class="photo-tile">
+          <button class="photo-preview" data-view="${path}" aria-label="Open ${video?'video':'photo'} from ${esc(playerNames.get(entry.player))}">
+            ${video?'<span>▶ Play video</span>':'<img hidden alt=""><span>Loading preview…</span>'}
+          </button>
+          <h3>${esc(playerNames.get(entry.player))}</h3>
+          <p>${esc(missionTitles.get(entry.mission))}</p><small>${esc(time)}</small>
+          ${entry.comment?`<p class="submission-comment">${esc(entry.comment)}</p>`:''}
+          ${entry.invalidated?'<p class="error">Invalidated</p>':
+            `<button class="ghost" data-invalidate="${path}" data-attempt="${entry.attempt_id}">Invalidate submission</button>`}
+        </article>`
+      }).join('')||'<p>No submissions yet.</p>'}</div>`
     const session=current
-    for (const preview of panel.querySelectorAll('.photo-preview')) loadPhotoPreview(preview,session)
+    for (const img of panel.querySelectorAll('.photo-preview img')) loadPhotoPreview(img.parentElement,session)
   }else{
     panel.innerHTML=`<div class="row"><h3>Missions</h3>${host?'<button id="add">+ Add mission</button>':''}</div>`+
-      missions.map((m,i)=>`<div class="item row"><strong>${i+1}</strong><div class="grow">${esc(m.title)}<br><span class="score">${m.points} pts</span></div>
+      missions.map((m,i)=>`<div class="item row"><strong>${i+1}</strong><div class="grow">${esc(m.title)}<br><span class="score">${m.points} pts</span>${!host&&me.invalidated.includes(m.id)?'<p class="error">Invalidated by admin</p>':''}</div>
       ${host?`<small>${players.filter(p=>p.completed.includes(m.id)).length} completed</small>`:me.completed.includes(m.id)?
-        `<button class="ghost" data-view="${me.id}/${m.id}">✓ View photo</button>`:
-        `<button class="primary" data-upload="${m.id}">${icon('camera')} Add photo</button>`}</div>`).join('')
+        `<button class="ghost" data-view="${me.id}/${m.id}">✓ View submission</button>`:
+        `<button class="primary" data-upload="${m.id}">${icon('camera')} ${me.invalidated.includes(m.id)?'Redo task':'Add photo or video'}</button>`}</div>`).join('')
     if(host) $('#add').onclick=()=>openForm('Add mission',field(false),'Add mission',data=>api('/'+code+'/missions',{title:data.get('mission'),points:+data.get('points')},current))
   }
   panel.onclick=e=>{
     const b=e.target.closest('button')
+    if(b?.dataset.player){selectedPlayer=+b.dataset.player;tab='Submissions';board(hunt)}
+    if(b?.hasAttribute('data-all')){selectedPlayer=null;board(hunt)}
+    if(b?.dataset.invalidate) openForm('Invalidate submission',
+      '<p>This removes points for the task and lets the player submit again.</p>','Invalidate',()=>
+        api('/'+code+'/photos/'+b.dataset.invalidate+'/invalidate',{attempt:b.dataset.attempt},current))
     if(b?.dataset.view) showPhoto(b.dataset.view)
     if(b?.dataset.upload) upload(missions.find(m=>m.id===+b.dataset.upload))
   }
@@ -174,21 +190,28 @@ function openForm(title,body,submit,save){
   modal.showModal()
 }
 function upload(mission){
-  let jpeg
-  openForm(mission.title,`<p>Choose a photo of the object. Avoid faces and personal information.</p>
-    <input type="file" aria-label="Photo" accept="image/*" required><img hidden alt="Photo preview">`,'Submit photo',async()=>{
-      if(!jpeg) throw Error('Wait for the photo preview.')
-      await api('/'+current.code+'/photos/'+mission.id,jpeg,current)
+  let media
+  openForm(mission.title,`<p>Choose an image or a short MP4 or WebM video up to 12 MB. Avoid faces and personal information.</p>
+    <input type="file" aria-label="Photo or video" accept="image/*,video/mp4,video/webm" required><img hidden alt="Photo preview">
+    <label>Comment (optional)<textarea name="comment" maxlength="500" rows="3"></textarea></label>`,'Submit',async data=>{
+      if(!media) throw Error('Choose a supported photo or video first.')
+      await api('/'+current.code+'/photos/'+mission.id,media,current,data.get('comment'))
       notify('Mission complete! +'+mission.points+' points')
     })
   const input=modal.querySelector('input'), preview=modal.querySelector('img'), error=modal.querySelector('.error')
   input.onchange=async()=>{
-    jpeg=null
+    media=null
+    if(preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src)
     error.hidden=preview.hidden=true
     const file=input.files[0]
     if(!file) return
     input.disabled=true
     try{
+      if(['video/mp4','video/webm'].includes(file.type)){
+        if(file.size>12*1024*1024) throw Error('Choose a video under 12 MB.')
+        media=file
+        return
+      }
       const bitmap=await createImageBitmap(file)
       const canvas=document.createElement('canvas')
       const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height))
@@ -196,12 +219,12 @@ function upload(mission){
       canvas.height=Math.max(1,Math.round(bitmap.height*scale))
       canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height)
       bitmap.close()
-      jpeg=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.82))
-      if(!jpeg) throw Error()
-      preview.src=URL.createObjectURL(jpeg)
+      media=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.82))
+      if(!media) throw Error()
+      preview.src=URL.createObjectURL(media)
       preview.hidden=false
-    }catch{
-      error.textContent='Could not read this image. Try a JPEG or PNG.'
+    }catch(err){
+      error.textContent=err.message || 'Choose a JPEG, PNG, MP4, or WebM file.'
       error.hidden=false
       input.value=''
     }finally{input.disabled=false}
@@ -209,7 +232,7 @@ function upload(mission){
 }
 modal.onclose=()=>{
   modal.classList.remove('photo-viewer')
-  const url=modal.querySelector('img')?.src
+  const url=modal.querySelector('img,video')?.src
   if(url) URL.revokeObjectURL(url)
 }
 async function loadPhotoPreview(button,session){
@@ -234,8 +257,9 @@ async function showPhoto(path){
     const blob=await api('/'+session.code+'/photos/'+path,null,session)
     if(session!==current || modal.open) return
     modal.classList.add('photo-viewer')
-    modal.innerHTML='<div class="stack"><img alt="Submitted photo"><button>Close</button></div>'
-    modal.querySelector('img').src=URL.createObjectURL(blob)
+    const media=blob.type.startsWith('video/')?'<video controls playsinline></video>':'<img alt="Submitted photo">'
+    modal.innerHTML=`<div class="stack">${media}<button>Close</button></div>`
+    modal.querySelector('img,video').src=URL.createObjectURL(blob)
     modal.querySelector('button').onclick=()=>modal.close()
     modal.showModal()
   }catch(err){notify(err.message)}
@@ -264,6 +288,7 @@ function route(){
   current=saved().find(x=>x.code===page && x.role===role)
   if(!current) return home()
   main.innerHTML=back+'<p>Loading hunt…</p>'
+  selectedPlayer=null
   tab=role==='host'?'Leaderboard':'Missions'
   refresh()
   timer=setInterval(()=>{if(!document.hidden && !modal.open) refresh()},5000)

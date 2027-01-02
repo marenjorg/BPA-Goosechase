@@ -59,4 +59,10 @@ test('Cognito callback, private origin, account access and logout',async t=>{
   assert.equal((await (await call(path,alice)).json()).players[0].school,'Central High')
   assert.equal((await (await call('/api/session',bob)).json()).hunts[0].role,'player')
   assert.equal((await call('/auth/logout',alice,{})).status,303)
+  const logout=(fetchSite)=>fetch(base+'/auth/logout',{method:'POST',redirect:'manual',
+    headers:{'X-Scout-Origin':'test',Origin:'null','Sec-Fetch-Site':fetchSite,Cookie:alice}})
+  assert.equal((await logout('cross-site')).status,403)
+  const signedOut=await logout('same-origin')
+  assert.equal(signedOut.status,303)
+  assert.match(signedOut.headers.get('set-cookie'),/__Host-scout=/)
 })

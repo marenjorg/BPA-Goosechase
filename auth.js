@@ -17,9 +17,12 @@ function configureAuth(app, config) {
   app.use((req,res,next)=>{
     res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer',
       'X-Content-Type-Options':'nosniff','Strict-Transport-Security':'max-age=31536000',
-      'Content-Security-Policy':"default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"})
+      'Content-Security-Policy':"default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"})
     if(req.get('X-Scout-Origin') !== originKey) return res.sendStatus(403)
-    if(req.method==='POST' && req.get('Origin')!==site) return res.sendStatus(403)
+    const origin=req.get('Origin')
+    const sameOriginLogout=req.path==='/auth/logout' && (!origin || origin==='null') &&
+      req.get('Sec-Fetch-Site')==='same-origin'
+    if(req.method==='POST' && origin!==site && !sameOriginLogout) return res.sendStatus(403)
     req.cookies=cookie.parse(req.get('Cookie')||'')
     next()
   })

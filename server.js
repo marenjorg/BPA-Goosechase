@@ -27,6 +27,13 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
       image BLOB, PRIMARY KEY(player,mission)
     );
   `)
+  const photoColumns = db.prepare('PRAGMA table_info(photos)').all()
+  for (const [name,definition] of [
+    ['media_type',"TEXT NOT NULL DEFAULT 'image/jpeg'"], ['comment',"TEXT NOT NULL DEFAULT ''"],
+    ['submitted_at','TEXT'], ['attempt_id',"TEXT NOT NULL DEFAULT ''"], ['invalidated','INTEGER NOT NULL DEFAULT 0']
+  ]) {
+    if (!photoColumns.some(column=>column.name===name)) db.exec('ALTER TABLE photos ADD COLUMN '+name+' '+definition)
+  }
   if (!db.prepare('PRAGMA table_info(players)').all().some(column => column.name === 'school')) {
     db.exec('ALTER TABLE players ADD COLUMN school TEXT')
   }
@@ -145,12 +152,23 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     const {code,title} = req.hunt
     const missions = await store.all('SELECT id,title,points FROM missions WHERE hunt=? ORDER BY id', code)
     const players = await store.all('SELECT id,name,school FROM players WHERE hunt=? AND (?=1 OR id=?)', code,+req.isHost,req.player?.id||0)
+    const submissions = await store.all(`SELECT player,mission,media_type,comment,submitted_at,attempt_id,invalidated
+      FROM photos JOIN players ON players.id=photos.player
+      WHERE players.hunt=? AND (?=1 OR player=?) ORDER BY submitted_at DESC NULLS LAST, player, mission`,
+      code,+req.isHost,req.player?.id||0)
+    const byPlayer = new Map()
+    for (const submission of submissions) {
+      if (!byPlayer.has(submission.player)) byPlayer.set(submission.player,[])
+      byPlayer.get(submission.player).push(submission)
+    }
     for (const player of players) {
-      player.completed = (await store.all('SELECT mission FROM photos WHERE player=?', player.id)).map(x=>x.mission)
+      const entries=byPlayer.get(player.id)||[]
+      player.completed = entries.filter(entry=>!entry.invalidated).map(entry=>entry.mission)
+      player.invalidated = entries.filter(entry=>entry.invalidated).map(entry=>entry.mission)
       player.score = missions.reduce((sum,m)=>sum+(player.completed.includes(m.id)?m.points:0),0)
     }
     players.sort((a,b)=>b.score-a.score || b.completed.length-a.completed.length)
-    res.json({code,title,missions,players,host:req.isHost})
+    res.json({code,title,missions,players,submissions,host:req.isHost})
   })
   app.post('/api/hunts/:code/missions',async(req,res)=>{
     if (!req.isHost) return fail(res,'Host access required.',403)
@@ -158,37 +176,64 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     await add(store,req.hunt.code,req.body)
     res.json({ok:true})
   })
-  app.post('/api/hunts/:code/photos/:mission',express.raw({type:'image/jpeg',limit:'3mb'}),async(req,res)=>{
+  const mediaKinds={'image/jpeg':'jpg','video/mp4':'mp4','video/webm':'webm'}
+  app.post('/api/hunts/:code/photos/:mission',express.raw({type:Object.keys(mediaKinds),limit:'12mb'}),async(req,res)=>{
     if (!req.player) return fail(res,'Join as a player first.',403)
-    const mission = await store.get('SELECT id FROM missions WHERE hunt=? AND id=?', req.hunt.code,numericId(req.params.mission))
+    const mission = await store.get('SELECT id FROM missions WHERE hunt=? AND id=?',req.hunt.code,numericId(req.params.mission))
     if (!mission) return fail(res,'Unknown mission.',404)
-    const img = req.body
-    if (!Buffer.isBuffer(img) || img.length<100 || img.readUIntBE(0,3)!==0xffd8ff || img.readUInt16BE(img.length-2)!==0xffd9)
-      return fail(res,'Choose a JPEG photo.')
-    let result
-    if (photoStorage) {
-      const key = 'submissions/'+token()+'.jpg'
-      await photoStorage.put(key,img)
-      result = await store.run(
-        'INSERT INTO photos(player,mission,object_key) VALUES(?,?,?) ON CONFLICT DO NOTHING',
-        req.player.id,mission.id,key
-      )
-      if (!result.changes) await photoStorage.remove(key).catch(err=>console.error('Photo cleanup failed',err.name))
-    } else {
-      result = await store.run('INSERT INTO photos(player,mission,image) VALUES(?,?,?) ON CONFLICT DO NOTHING',req.player.id,mission.id,img)
+    const media = req.body
+    const kind = req.get('Content-Type')
+    const extension = mediaKinds[kind]
+    const valid = Buffer.isBuffer(media) && (
+      kind==='image/jpeg' && media.length>=100 && media.readUIntBE(0,3)===0xffd8ff && media.readUInt16BE(media.length-2)===0xffd9 ||
+      kind==='video/mp4' && media.length>=12 && media.toString('ascii',4,8)==='ftyp' ||
+      kind==='video/webm' && media.length>=8 && media.readUInt32BE(0)===0x1a45dfa3
+    )
+    if (!extension || !valid) return fail(res,'Choose a JPEG, MP4, or WebM file.')
+    let comment
+    try { comment=decodeURIComponent(req.get('X-Scout-Comment')||'').trim() } catch {
+      return fail(res,'Invalid submission comment.')
     }
-    if (!result.changes) return fail(res,'Already submitted.',409)
+    if (comment.length>500 || comment.includes(String.fromCharCode(0))) return fail(res,'Keep your comment under 501 characters.')
+    const previous = await store.get('SELECT invalidated FROM photos WHERE player=? AND mission=?',req.player.id,mission.id)
+    if (previous && !previous.invalidated) return fail(res,'Already submitted.',409)
+
+    const attempt=token()
+    const key=photoStorage?'submissions/'+attempt+'.'+extension:null
+    if (key) await photoStorage.put(key,media,kind)
+    const fields='player,mission,image,media_type,comment,submitted_at,attempt_id'
+    const args=[req.player.id,mission.id,key?null:media,kind,comment,new Date().toISOString(),attempt]
+    const sql=`INSERT INTO photos(${fields}${key?',object_key':''}) VALUES(?,?,?,?,?,?,?${key?',?':''})
+      ON CONFLICT(player,mission) DO UPDATE SET image=excluded.image,media_type=excluded.media_type,
+      comment=excluded.comment,submitted_at=excluded.submitted_at,attempt_id=excluded.attempt_id,invalidated=0
+      ${key?',object_key=excluded.object_key':''} WHERE photos.invalidated=1`
+    const result=await store.run(sql,...args,...(key?[key]:[]))
+    if (!result.changes) {
+      if (key) await photoStorage.remove(key).catch(err=>console.error('Photo cleanup failed',err.name))
+      return fail(res,'Already submitted.',409)
+    }
+    res.json({ok:true})
+  })
+  app.post('/api/hunts/:code/photos/:player/:mission/invalidate',async(req,res)=>{
+    if (!req.isHost) return fail(res,'Host access required.',403)
+    const attempt = req.body?.attempt
+    if (typeof attempt!=='string' || !/^(?:[0-9a-f]{64})?$/.test(attempt)) return fail(res,'Refresh and try again.')
+    const result=await store.run(`UPDATE photos SET invalidated=1
+      WHERE player=? AND mission=? AND attempt_id=? AND invalidated=0
+      AND player IN (SELECT id FROM players WHERE hunt=?)`,
+      numericId(req.params.player),numericId(req.params.mission),attempt,req.hunt.code)
+    if (!result.changes) return fail(res,'Submission has changed. Refresh and try again.',409)
     res.json({ok:true})
   })
   app.get('/api/hunts/:code/photos/:player/:mission',async(req,res)=>{
-    const photo = await store.get(`SELECT ${photoStorage?'image,object_key':'image'} FROM photos JOIN players ON players.id=player
+    const photo = await store.get(`SELECT ${photoStorage?'image,object_key':'image'},media_type FROM photos JOIN players ON players.id=player
       WHERE hunt=? AND player=? AND mission=? AND (?=1 OR player=?)`, req.hunt.code,numericId(req.params.player),numericId(req.params.mission),+req.isHost,req.player?.id||0)
     if (!photo) return fail(res,'Photo unavailable.',404)
     const bytes = photo.object_key ? await photoStorage.get(photo.object_key) : photo.image
-    res.set('X-Content-Type-Options','nosniff').type('jpeg').send(Buffer.from(bytes))
+    res.set('X-Content-Type-Options','nosniff').type(photo.media_type).send(Buffer.from(bytes))
   })
   app.use((err,req,res,next)=>{
-    if (err.status===413) return fail(res,'File too large. Try a smaller photo.',413)
+    if (err.status===413) return fail(res,'File too large. Use a file under 12 MB.',413)
     if (err.status===400) return fail(res,'Invalid request.')
     console.error(err)
     fail(res,'Server error. Please try again.',500)
