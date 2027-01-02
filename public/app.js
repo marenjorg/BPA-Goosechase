@@ -51,7 +51,19 @@ function formAction(form,action){
 }
 let isAdmin=false
 const canHost=()=>local || isAdmin
+function playerHome(){
+  const hunts=saved().filter(hunt=>hunt.role==='player')
+  main.innerHTML=`<div class="narrow stack">
+    <div class="row"><h1>My Hunts</h1><a href="#join" class="btn primary">Join a hunt ${icon('arrow')}</a></div>
+    <section class="card">
+      ${hunts.map(hunt=>`<a class="item row" href="#${hunt.code}/player"><div class="grow">
+        <h3>${esc(hunt.title)}</h3><small>${esc(hunt.code)}</small>
+      </div>${icon('arrow')}</a>`).join('')||'<p>Your hunts will appear here after you join one.</p>'}
+    </section>
+  </div>`
+}
 function home(){
+  if(!canHost()) return playerHome()
   main.innerHTML=`<section class="hero"><div>
     <div class="tag">${icon('camera')} Photo scavenger hunts</div>
     <h1>Find it. <br>Snap it.</h1><p>Complete missions and earn points.</p>
@@ -124,14 +136,26 @@ function board(hunt){
     <p>${host?count(players,'player')+' · '+count(missions,'mission'):me.completed.length+' of '+missions.length+' completed · '+me.score+' points'}</p></div>
     ${host?`<button class="badge" id="copy" title="Copy code">Hunt code <strong>${code}</strong> Copy</button>
     <a class="btn" href="#${joined?code+'/player':'join/'+code}">${joined?'Player view':'Join as player'}</a>`:''}</div>
-    ${host?`<div class="tabs">${['Leaderboard','Missions','Submissions'].map(t=>`<button data-tab="${t}" class="${tab===t?'':'tab'}">${t}</button>`).join('')}</div>`:''}
+    ${`<div class="tabs">${(host?['Leaderboard','Missions','Submissions']:['Missions','Leaderboard']).map(t=>`<button data-tab="${t}" class="${tab===t?'':'tab'}" aria-pressed="${tab===t}">${t}</button>`).join('')}</div>`}
     <section class="card" id="panel"></section>`
   if(host) $('#copy').onclick=async()=>{
     try{await navigator.clipboard.writeText(code);notify('Code copied')}catch{notify('Hunt code '+code)}
   }
   document.querySelectorAll('[data-tab]').forEach(btn=>btn.onclick=()=>{tab=btn.dataset.tab;selectedPlayer=null;board(hunt)})
   const panel=$('#panel')
-  if(tab==='Leaderboard'){
+  if(tab==='Leaderboard' && !host){
+    const standings=hunt.standings||[]
+    let rank=0
+    panel.innerHTML=`<h3>Leaderboard</h3>`+standings.map((entry,index)=>{
+      const previous=standings[index-1]
+      if(!previous || previous.score!==entry.score || previous.completed_count!==entry.completed_count) rank=index+1
+      const yours=entry.id===me.id
+      return `<div class="item row${yours?' your-rank':''}"><strong>#${rank}</strong>
+        <div class="grow">${esc(entry.name)}${yours?' <span class="you-label">You</span>':''}</div>
+        <small>${entry.completed_count}/${missions.length} done</small><span class="score">${entry.score} pts</span>
+      </div>`
+    }).join('')
+  }else if(tab==='Leaderboard'){
     panel.innerHTML=`<div class="row"><h3>Standings</h3><small>Updates every 5 seconds</small></div>`+
     (players.map((p,i)=>`<div class="item row"><strong>#${1+players.findIndex(a=>a.score===p.score && a.completed.length===p.completed.length)}</strong>
       <div class="grow"><button class="ghost" data-player="${p.id}">${esc(p.name)}</button>${p.school&&p.school!=='Unaffiliated'?`<br><small>${esc(p.school)}</small>`:''}</div><small>${p.completed.length}/${missions.length} done</small><span class="score">${p.score} pts</span></div>`).join('')||
@@ -282,7 +306,7 @@ function route(){
   current=view=null
   window.scrollTo(0,0)
   const [page,role]=location.hash.slice(1).split('/')
-  if(page==='saved') return library()
+  if(page==='saved') return canHost()?library():playerHome()
   if(page==='create' && !canHost()) return home()
   if(page==='join'||page==='create') return setup(page==='create',role)
   current=saved().find(x=>x.code===page && x.role===role)

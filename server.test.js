@@ -39,7 +39,11 @@ test('Two players, host permissions, photo privacy and scoring',async t=>{
   await call(upload,b,jpeg,409)
   const {players}=await call(path,host)
   assert.deepEqual(players.map(p=>[p.name,p.score,p.completed.length]),[['Bear',40,1],['Fox',0,0]])
-  assert.equal((await call(path,a)).players.length,1)
+  const playerView=await call(path,a)
+  assert.equal(playerView.players.length,1)
+  assert.deepEqual(playerView.standings.map(row=>[row.name,row.score,row.completed_count]),[['Bear',40,1],['Fox',0,0]])
+  assert.ok(playerView.standings.every(row=>Object.keys(row).length===4))
+  assert.deepEqual(playerView.submissions,[])
   const photo=path+'/photos/'+players[0].id+'/'+missions[0].id
   await call(photo,a,null,404)
   assert.deepEqual(await call(photo,b),jpeg)

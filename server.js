@@ -168,7 +168,16 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
       player.score = missions.reduce((sum,m)=>sum+(player.completed.includes(m.id)?m.points:0),0)
     }
     players.sort((a,b)=>b.score-a.score || b.completed.length-a.completed.length)
-    res.json({code,title,missions,players,submissions,host:req.isHost})
+    const standings = req.isHost ? undefined : await store.all(`
+      SELECT p.id,p.name,CAST(COUNT(m.id) AS INTEGER) AS completed_count,
+             CAST(COALESCE(SUM(m.points),0) AS INTEGER) AS score
+      FROM players p
+      LEFT JOIN photos s ON s.player=p.id AND s.invalidated=0
+      LEFT JOIN missions m ON m.id=s.mission AND m.hunt=p.hunt
+      WHERE p.hunt=?
+      GROUP BY p.id,p.name
+      ORDER BY score DESC,completed_count DESC,p.id`, code)
+    res.json({code,title,missions,players,submissions,standings,host:req.isHost})
   })
   app.post('/api/hunts/:code/missions',async(req,res)=>{
     if (!req.isHost) return fail(res,'Host access required.',403)
