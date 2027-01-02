@@ -29,14 +29,15 @@ function configureAuth(app, config) {
   for (const action of ['login','signup']) {
     app.get('/auth/'+action,(req,res)=>{
       const state=random(), verifier=random(), nonce=random()
-      res.cookie(flow,[state,verifier,nonce].join('.'),{...options,maxAge:900000})
+      const profileStarted=action==='signup' && req.query.profile==='1'
+      res.cookie(flow,[state,verifier,nonce,profileStarted?'profile':''].join('.'),{...options,maxAge:900000})
       const params=new URLSearchParams({...oauth,state,nonce,response_type:'code',scope:'openid email',
         code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')})
       res.redirect(domain+'/'+action+'?'+params)
     })
   }
   app.get('/auth/callback',async(req,res)=>{
-    const [state,code_verifier,nonce]=(req.cookies[flow]||'').split('.')
+    const [state,code_verifier,nonce,returnTo]=(req.cookies[flow]||'').split('.')
     res.clearCookie(flow,options)
     const fail=()=>res.redirect('/#login-error')
     if(!state || !nonce || !code_verifier || req.query.state!==state || typeof req.query.code!=='string') return fail()
@@ -51,7 +52,7 @@ function configureAuth(app, config) {
       const user=await verifier.verify(id_token)
       if(user.nonce!==nonce || !user.email_verified || !user.sub) return fail()
       res.cookie(session,id_token,{...options,maxAge:Math.min(3600000,user.exp*1000-Date.now())})
-      res.redirect('/')
+      res.redirect(returnTo==='profile' ? '/#signup-complete' : '/')
     } catch { return fail() }
   })
   app.post('/auth/logout',(req,res)=>{

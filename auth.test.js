@@ -26,7 +26,7 @@ test('Cognito callback, private origin, account access and logout',async t=>{
   })
   assert.equal((await fetch(base+'/')).status,403)
   assert.equal((await call('/api/hunts','',{})).status,401)
-  const login=await call('/auth/signup')
+  const login=await call('/auth/signup?profile=1')
   const url=new URL(login.headers.get('location'))
   assert.equal(url.pathname,'/signup')
   nonce=url.searchParams.get('nonce')
@@ -34,6 +34,7 @@ test('Cognito callback, private origin, account access and logout',async t=>{
   const callback='/auth/callback?code=x&state='
   assert.equal((await call(callback+'x',flow)).headers.get('location'),'/#login-error')
   const result=await call(callback+url.searchParams.get('state'),flow)
+  assert.equal(result.headers.get('location'),'/#signup-complete')
   const cookie=result.headers.getSetCookie().find(s=>s.includes('scout=alice'))
   assert.match(cookie,/HttpOnly; Secure; SameSite=Lax/)
   const alice=cookie.split(';')[0], bob='__Host-scout=bob'

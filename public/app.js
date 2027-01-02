@@ -318,42 +318,94 @@ function welcome(){
       <p>Sign in to your Player or Admin account.</p>
       ${location.hash==='#login-error'?'<p role="alert" class="error">Sign-in didn’t finish. Please try again and verify your email.</p>':''}
       <a class="btn primary" href="/auth/login">Log in ${icon('arrow')}</a>
-      <a class="btn ghost" href="/auth/signup">Create account</a>
-      <small>Use your email to sign up. You’ll receive a verification code from Amazon Cognito.</small>
+      <a class="btn ghost" href="#signup">Create account</a>
     </div></section>`
 }
-function profileSetup(profile){
+const signupDraftKey='scout.signupProfile'
+let signupDraft
+function signupPage(){
+  main.innerHTML=`<section class="welcome signup">
+    <div class="intro"><div class="tag">${icon('flag')} New to Scout</div>
+      <h1>Create your Scout account</h1>
+      <p>Start with your profile. Next, you’ll set a password and verify your email.</p>
+      <a class="btn" href="/auth/login">Already have an account? Log in</a>
+    </div>
+    <form class="card stack" aria-label="Create your Scout profile">
+      <h2>Tell us about yourself</h2>
+      ${profileFields(signupDraft)}
+      ${errorBox}
+      <button type="submit" class="primary">Continue to email and password ${icon('arrow')}</button>
+    </form></section>`
+  formAction(main.querySelector('form'), data=>{
+    signupDraft=Object.fromEntries(data)
+    try { sessionStorage.setItem(signupDraftKey,JSON.stringify(signupDraft)) } catch {}
+    location.assign('/auth/signup?profile=1')
+  })
+}
+function profileFields(profile){
+  return `<label>First name<input name="firstName" autocomplete="given-name" maxlength="80" value="${esc(profile?.firstName||'')}" required></label>
+    <label>Last name<input name="lastName" autocomplete="family-name" maxlength="80" value="${esc(profile?.lastName||'')}" required></label>
+    <label>Account type<select name="accountType" required><option value="">Choose an account type</option><option value="player"${profile?.accountType==='player'?' selected':''}>Player / Student</option><option value="admin"${profile?.accountType==='admin'?' selected':''}>Admin / Teacher</option></select></label>
+    <small>Players join hunts. Admins can also create and host hunts.</small>`
+}
+async function saveProfile(profile){
+  const response=await fetch('/api/profile',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(profile)
+  })
+  if(!response.ok) throw Error((await response.json()).message)
+}
+function profileSetup(profile,message){
   main.innerHTML=`<div class="narrow"><h1>Finish setting up your account</h1>
     <form class="card stack">
-      <p>Add your name to your Scout account.</p>
-      <label>First name<input name="firstName" autocomplete="given-name" maxlength="80" value="${esc(profile?.first_name||'')}" required></label>
-      <label>Last name<input name="lastName" autocomplete="family-name" maxlength="80" value="${esc(profile?.last_name||'')}" required></label>
-      <label>Account type<select name="accountType" required><option value="">Choose an account type</option><option value="player">Player / Student</option><option value="admin">Admin / Teacher</option></select></label>
-      <small>Players join hunts. Admins can also create and host hunts.</small>
+      ${profileFields(profile)}
       ${errorBox}
       <button type="submit" class="primary">Continue</button>
     </form></div>`
-  formAction(main.querySelector('form'),async data=>{
-    const response=await fetch('/api/profile',{
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(Object.fromEntries(data))
-    })
-    if(!response.ok) throw Error((await response.json()).message)
+  const form=main.querySelector('form')
+  if(message){
+    const error=form.querySelector('.error')
+    error.hidden=false
+    error.textContent=message
+  }
+  formAction(form,async data=>{
+    await saveProfile(Object.fromEntries(data))
+    try { sessionStorage.removeItem(signupDraftKey) } catch {}
     location.reload()
   })
 }
 async function start(){
   const nav=$('#saved')
   nav.hidden=true
+  try { signupDraft=JSON.parse(sessionStorage.getItem(signupDraftKey)) } catch {}
   try {
     const response=await fetch('/api/session',{cache:'no-store'})
-    if(response.status===401) return welcome()
+    if(response.status===401){
+      const showEntry=()=>location.hash==='#signup'?signupPage():welcome()
+      window.onhashchange=showEntry
+      showEntry()
+      return
+    }
     if(!response.ok) throw Error()
     const data=await response.json()
     local=!!data.local
     accountHunts=data.hunts||[]
     if(!local) nav.insertAdjacentHTML('afterend','<form method="post" action="/auth/logout"><button class="ghost">Log out</button></form>')
-    if(!local && !data.profileComplete) return profileSetup(data.profile)
+    const completedSignup=location.hash==='#signup-complete'
+    if(completedSignup) history.replaceState(null,'','/')
+    if(!local && !data.profileComplete){
+      const profile={firstName:data.profile?.first_name,lastName:data.profile?.last_name}
+      if(!completedSignup || !signupDraft) return profileSetup(profile)
+      try {
+        await saveProfile(signupDraft)
+      } catch(err) {
+        return profileSetup(signupDraft,err.message)
+      }
+      try { sessionStorage.removeItem(signupDraftKey) } catch {}
+      data.profile={account_type:signupDraft.accountType}
+    } else if(completedSignup) {
+      try { sessionStorage.removeItem(signupDraftKey) } catch {}
+    }
     isAdmin=data.profile?.account_type==='admin'
     nav.hidden=false
     window.onhashchange=route
