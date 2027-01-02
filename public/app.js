@@ -213,7 +213,7 @@ function openForm(title,body,submit,save){
 }
 function upload(mission){
   let media
-  openForm(mission.title,`<p>Choose an image or a short MP4 or WebM video up to 12 MB. Avoid faces and personal information.</p>
+  openForm(mission.title,`<p>Choose an image or a short MP4 or WebM video up to 12 MB.</p>
     <input type="file" aria-label="Photo or video" accept="image/*,video/mp4,video/webm" required><img hidden alt="Photo preview">
     <label>Comment (optional)<textarea name="comment" maxlength="500" rows="3"></textarea></label>`,'Submit',async data=>{
       if(!media) throw Error('Choose a supported photo or video first.')
