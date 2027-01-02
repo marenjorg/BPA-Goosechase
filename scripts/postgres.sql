@@ -25,3 +25,6 @@ CREATE TABLE IF NOT EXISTS account_profiles (
 );
 
 ALTER TABLE account_profiles ADD COLUMN IF NOT EXISTS account_type text CHECK (account_type IN ('player','admin'));
+
+ALTER TABLE hunts ADD COLUMN IF NOT EXISTS ended_at text;
+ALTER TABLE memberships ADD COLUMN IF NOT EXISTS left_at text;

@@ -27,6 +27,9 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
       image BLOB, PRIMARY KEY(player,mission)
     );
   `)
+  if (!db.prepare('PRAGMA table_info(hunts)').all().some(column=>column.name==='ended_at')) {
+    db.exec('ALTER TABLE hunts ADD COLUMN ended_at TEXT')
+  }
   const photoColumns = db.prepare('PRAGMA table_info(photos)').all()
   for (const [name,definition] of [
     ['media_type',"TEXT NOT NULL DEFAULT 'image/jpeg'"], ['comment',"TEXT NOT NULL DEFAULT ''"],
@@ -47,6 +50,9 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     account TEXT, hunt TEXT REFERENCES hunts, role TEXT, secret TEXT UNIQUE,
     PRIMARY KEY (account,hunt,role)
   )`)
+  if (!db.prepare('PRAGMA table_info(memberships)').all().some(column=>column.name==='left_at')) {
+    db.exec('ALTER TABLE memberships ADD COLUMN left_at TEXT')
+  }
   }
   app.get('/health', async(req,res)=>{
     await store.get('SELECT 1')
@@ -65,13 +71,23 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
   const validMission = m => label(m?.title,160) && Number.isInteger(m.points) && m.points>0 && m.points<=1000
   const add = (db,code,m) => db.run('INSERT INTO missions(hunt,title,points) VALUES(?,?,?)',code,m.title.trim(),m.points)
   const remember = async(db,account,code,role,secret) => {
-    if(account) return db.run('INSERT INTO memberships VALUES(?,?,?,?) ON CONFLICT DO NOTHING',account,code,role,secret)
+    if(account) return db.run('INSERT INTO memberships(account,hunt,role,secret) VALUES(?,?,?,?) ON CONFLICT DO NOTHING',account,code,role,secret)
   }
+  const duringHunt = (code,work) => store.transaction(async db=>{
+    const hunt=await db.get('SELECT ended_at FROM hunts WHERE code=?'+(store.db?'':' FOR SHARE'),code)
+    return hunt.ended_at ? null : work(db)
+  })
+  const huntEnded = res => fail(res,'This hunt has ended.',409)
+  const lockPlayer = (db,id) => db.get('SELECT secret FROM players WHERE id=?'+(store.db?'':' FOR UPDATE'),id)
+  const activeMembership = (db,account,code,secret) => db.get(
+    "SELECT secret FROM memberships WHERE account=? AND hunt=? AND role='player' AND secret=? AND left_at IS NULL",
+    account,code,secret
+  )
   app.get('/api/session',async(req,res)=>{
     if(!req.account) return res.json({local:true})
-    const hunts=await store.all(`SELECT h.code,h.title,m.role,p.name FROM memberships m
+    const hunts=await store.all(`SELECT h.code,h.title,h.ended_at,m.role,p.name FROM memberships m
       JOIN hunts h ON m.hunt=h.code LEFT JOIN players p ON p.secret=m.secret
-      WHERE m.account=? ORDER BY h.title, h.code, m.role`, req.account)
+      WHERE m.account=? AND m.left_at IS NULL ORDER BY h.title, h.code, m.role`, req.account)
     const profile = await store.get('SELECT first_name, last_name, account_type FROM account_profiles WHERE account=?', req.account)
     res.json({hunts, profile, profileComplete:!!profile?.account_type})
   })
@@ -105,7 +121,7 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     const code = await store.transaction(async db=>{
       for (let attempt=0; attempt<10; attempt++) {
         const candidate = Array.from({length:6},()=>alphabet[randomInt(alphabet.length)]).join('')
-        const result=await db.run('INSERT INTO hunts VALUES(?,?,?) ON CONFLICT DO NOTHING',candidate,title.trim(),secret)
+        const result=await db.run('INSERT INTO hunts(code,title,owner) VALUES(?,?,?) ON CONFLICT DO NOTHING',candidate,title.trim(),secret)
         if (!result.changes) continue
         await remember(db,req.account,candidate,'host',secret)
         for (const mission of missions) await add(db,candidate,mission)
@@ -121,10 +137,10 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     req.hunt = hunt
     const mediaRead=req.method==='GET' && /^\/photos\/\d+\/\d+$/.test(req.path)
     const role=req.get('X-Scout-Role') || (mediaRead && ['host','player'].includes(req.query.role) ? req.query.role : '')
-    const membership=req.account && await store.get('SELECT secret FROM memberships WHERE account=? AND hunt=? AND role=?', req.account,hunt.code,role||'')
+    const membership=req.account && await store.get('SELECT secret FROM memberships WHERE account=? AND hunt=? AND role=? AND left_at IS NULL', req.account,hunt.code,role||'')
     const auth = req.account ? 'Bearer '+(membership?.secret||'') : req.get('Authorization') || ''
     req.isHost = auth === 'Bearer '+hunt.owner
-    req.player = await store.get('SELECT id,name FROM players WHERE hunt=? AND secret=?', hunt.code,auth.slice(7))
+    req.player = await store.get('SELECT id,name,secret FROM players WHERE hunt=? AND secret=?', hunt.code,auth.slice(7))
     next()
   })
   app.post('/api/hunts/:code/join',async(req,res)=>{
@@ -134,20 +150,49 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     const school = label(req.body?.school,120)
     if (!school) return fail(res,'Enter your school or select “I’m not affiliated with a school.”')
     const secret = token()
-    const problem = await store.transaction(async db=>{
+    const result = await duringHunt(code,async db=>{
+      if (req.account) {
+        const existing=await db.get(`SELECT p.id,p.name FROM memberships m JOIN players p ON p.secret=m.secret
+          WHERE m.account=? AND m.hunt=? AND m.role='player' AND m.left_at IS NOT NULL`,req.account,code)
+        if (existing) {
+          const restored=await db.run(`UPDATE memberships SET left_at=NULL
+            WHERE account=? AND hunt=? AND role='player' AND left_at IS NOT NULL`,req.account,code)
+          if (restored.changes) return {name:existing.name}
+        }
+      }
       const membership = await remember(db,req.account,code,'player',secret)
-      if (membership && !membership.changes) return 'Already joined. Open My hunts to continue.'
+      if (membership && !membership.changes) return {error:'Already joined. Open My hunts to continue.'}
       const player = await db.run('INSERT INTO players(hunt,name,secret,school) VALUES(?,?,?,?) ON CONFLICT DO NOTHING',code,name,secret,school)
-      if (player.changes) return null
+      if (player.changes) return {name}
       if (membership) await db.run('DELETE FROM memberships WHERE secret=?',secret)
-      return 'Nickname taken. Try another or reopen your hunt from My hunts.'
+      return {error:'Nickname taken. Try another or reopen your hunt from My hunts.'}
     })
-    if (problem) return fail(res,problem,409)
-    res.json({code,title,name,secret:req.account?undefined:secret,role:'player'})
+    if (!result) return huntEnded(res)
+    if (result.error) return fail(res,result.error,409)
+    res.json({code,title,name:result.name,secret:req.account?undefined:secret,role:'player'})
   })
   app.use('/api/hunts/:code',async(req,res,next)=>{
     if (!req.isHost && !req.player) return fail(res,'Access unavailable. Open My hunts to continue.',403)
     next()
+  })
+  app.post('/api/hunts/:code/end',async(req,res)=>{
+    if (!req.isHost) return fail(res,'Host access required.',403)
+    await store.run('UPDATE hunts SET ended_at=? WHERE code=? AND ended_at IS NULL',new Date().toISOString(),req.hunt.code)
+    res.json({ok:true})
+  })
+  app.post('/api/hunts/:code/leave',async(req,res)=>{
+    if (!req.player) return fail(res,'Player access required.',403)
+    await store.transaction(async db=>{
+      const player=await lockPlayer(db,req.player.id)
+      if (player.secret!==req.player.secret) return
+      if (req.account) {
+        await db.run(`UPDATE memberships SET left_at=? WHERE account=? AND hunt=? AND role='player'
+          AND secret=? AND left_at IS NULL`,new Date().toISOString(),req.account,req.hunt.code,player.secret)
+      } else {
+        await db.run('UPDATE players SET secret=? WHERE id=?',token(),req.player.id)
+      }
+    })
+    res.json({ok:true})
   })
   app.get('/api/hunts/:code',async(req,res)=>{
     const {code,title} = req.hunt
@@ -178,17 +223,18 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
       WHERE p.hunt=?
       GROUP BY p.id,p.name
       ORDER BY score DESC,completed_count DESC,p.id`, code)
-    res.json({code,title,missions,players,submissions,standings,host:req.isHost})
+    res.json({code,title,ended_at:req.hunt.ended_at,missions,players,submissions,standings,host:req.isHost})
   })
   app.post('/api/hunts/:code/missions',async(req,res)=>{
     if (!req.isHost) return fail(res,'Host access required.',403)
     if (!validMission(req.body)) return fail(res,'Enter a mission and 1–1000 points.')
-    await add(store,req.hunt.code,req.body)
+    if (!await duringHunt(req.hunt.code,db=>add(db,req.hunt.code,req.body))) return huntEnded(res)
     res.json({ok:true})
   })
   const mediaKinds={'image/jpeg':'jpg','video/mp4':'mp4','video/webm':'webm'}
   app.post('/api/hunts/:code/photos/:mission',express.raw({type:Object.keys(mediaKinds),limit:'12mb'}),async(req,res)=>{
     if (!req.player) return fail(res,'Join as a player first.',403)
+    if (req.hunt.ended_at) return huntEnded(res)
     const mission = await store.get('SELECT id FROM missions WHERE hunt=? AND id=?',req.hunt.code,numericId(req.params.mission))
     if (!mission) return fail(res,'Unknown mission.',404)
     const media = req.body
@@ -217,9 +263,16 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
       ON CONFLICT(player,mission) DO UPDATE SET image=excluded.image,media_type=excluded.media_type,
       comment=excluded.comment,submitted_at=excluded.submitted_at,attempt_id=excluded.attempt_id,invalidated=0,invalidation_comment=''
       ${key?',object_key=excluded.object_key':''} WHERE photos.invalidated=1`
-    const result=await store.run(sql,...args,...(key?[key]:[]))
-    if (!result.changes) {
+    const result=await duringHunt(req.hunt.code,async db=>{
+      const player=await lockPlayer(db,req.player.id)
+      if (player.secret!==req.player.secret || (req.account &&
+        !await activeMembership(db,req.account,req.hunt.code,player.secret))) return {left:true}
+      return db.run(sql,...args,...(key?[key]:[]))
+    })
+    if (!result?.changes) {
       if (key) await photoStorage.remove(key).catch(err=>console.error('Photo cleanup failed',err.name))
+      if (!result) return huntEnded(res)
+      if (result.left) return fail(res,'Join as a player first.',403)
       return fail(res,'Already submitted.',409)
     }
     res.json({ok:true})
@@ -232,10 +285,11 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     if (typeof note!=='string' || note.trim().length>500 || note.includes(String.fromCharCode(0))) {
       return fail(res,'Keep the reason to 500 characters or fewer.')
     }
-    const result=await store.run(`UPDATE photos SET invalidated=1,invalidation_comment=?
+    const result=await duringHunt(req.hunt.code,db=>db.run(`UPDATE photos SET invalidated=1,invalidation_comment=?
       WHERE player=? AND mission=? AND attempt_id=? AND invalidated=0
       AND player IN (SELECT id FROM players WHERE hunt=?)`,
-      note.trim(),numericId(req.params.player),numericId(req.params.mission),attempt,req.hunt.code)
+      note.trim(),numericId(req.params.player),numericId(req.params.mission),attempt,req.hunt.code))
+    if (!result) return huntEnded(res)
     if (!result.changes) return fail(res,'Submission has changed. Refresh and try again.',409)
     res.json({ok:true})
   })

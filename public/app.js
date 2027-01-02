@@ -56,7 +56,7 @@ function huntList(hunts){
     <div class="row"><h2 id="my-hunts">My Hunts</h2><small>${count(hunts,'hunt')}</small></div>
     <div class="card">
       ${hunts.map(hunt=>`<a class="item row hunt-link" href="#${hunt.code}/${hunt.role}"><div class="grow">
-        <h3>${esc(hunt.title)}</h3><small>${esc(hunt.code)} · ${hunt.role==='host'?'Hosting':'Playing'}</small>
+        <h3>${esc(hunt.title)}</h3><small>${esc(hunt.code)} · ${hunt.role==='host'?'Hosting':'Playing'}${hunt.ended_at?' · Ended':''}</small>
       </div>${icon('arrow')}</a>`).join('')||'<p>Your hunts will appear here after you join one.</p>'}
     </div>
   </section>`
@@ -118,19 +118,37 @@ function setup(create,code=''){
 }
 const count = (items,label)=>items.length+' '+label+(items.length===1?'':'s')
 function board(hunt){
-  const {players,missions,submissions,code,host,title}=hunt
+  const {players,missions,submissions,code,host,title,ended_at:ended}=hunt
+  if(current && ended) current.ended_at=ended
   const me=players[0]
   const joined=saved().some(x=>x.code===code && x.role==='player')
   main.innerHTML=`${back}<div class="banner row"><div class="grow">
     <div class="tag">${host?'Host dashboard':esc(me.name)}</div><h1>${esc(title)}</h1>
     <p>${host?count(players,'player')+' · '+count(missions,'mission'):me.completed.length+' of '+missions.length+' completed · '+me.score+' points'}</p></div>
-    ${host?`<button class="badge" id="copy" title="Copy code">Hunt code <strong>${code}</strong> Copy</button>
-    <a class="btn" href="#${joined?code+'/player':'join/'+code}">${joined?'Player view':'Join as player'}</a>`:''}</div>
+    <div class="hunt-actions">
+      ${host&&!ended?`<button class="badge" id="copy" title="Copy code">Hunt code <strong>${code}</strong> Copy</button>`:''}
+      ${host&&(joined||!ended)?`<a class="btn" href="#${joined?code+'/player':'join/'+code}">${joined?'Player view':'Join as player'}</a>`:''}
+      ${!host?'<button class="ghost" id="leave-hunt">Leave Hunt</button>':!ended?'<button class="ghost" id="end-hunt">End Hunt</button>':''}
+    </div></div>
+    ${ended?'<p class="hunt-ended" role="status">This hunt has ended. Final results are available on the leaderboard.</p>':''}
     ${`<div class="tabs">${(host?['Leaderboard','Missions','Submissions']:['Missions','Leaderboard']).map(t=>`<button data-tab="${t}" class="${tab===t?'':'tab'}" aria-pressed="${tab===t}">${t}</button>`).join('')}</div>`}
     <section class="card" id="panel"></section>`
-  if(host) $('#copy').onclick=async()=>{
+  if(host&&!ended) $('#copy').onclick=async()=>{
     try{await navigator.clipboard.writeText(code);notify('Code copied')}catch{notify('Hunt code '+code)}
   }
+  if(host&&!ended) $('#end-hunt').onclick=()=>openForm('End Hunt',
+    '<p>End this hunt for everyone? New players and submissions will be closed, and the results will be final.</p>',
+    'End Hunt',()=>api('/'+code+'/end',{},current))
+  if(!host) $('#leave-hunt').onclick=()=>openForm('Leave Hunt',
+    '<p>Remove this hunt from My Hunts? Your submissions and points will still count in the results.</p>',
+    'Leave Hunt',async()=>{
+      await api('/'+code+'/leave',{},current)
+      const remaining=saved().filter(item=>item.code!==code || item.role!=='player')
+      if(local) localStorage.setItem('scout.hunts',JSON.stringify(remaining))
+      else accountHunts=remaining
+      history.replaceState(null,'','#home')
+      route()
+    })
   document.querySelectorAll('[data-tab]').forEach(btn=>btn.onclick=()=>{tab=btn.dataset.tab;selectedPlayer=null;board(hunt)})
   const panel=$('#panel')
   const ownSubmissions=new Map(host?[]:submissions.map(entry=>[entry.mission,entry]))
@@ -169,18 +187,18 @@ function board(hunt){
           <p>${esc(missionTitles.get(entry.mission))}</p><small>${esc(time)}</small>
           ${entry.comment?`<p class="submission-comment">${esc(entry.comment)}</p>`:''}
           ${entry.invalidated?`<p class="error">Invalidated</p>${invalidationNote(entry)}`:
-            `<button class="ghost" data-invalidate="${path}" data-attempt="${entry.attempt_id}">Invalidate submission</button>`}
+            ended?'':`<button class="ghost" data-invalidate="${path}" data-attempt="${entry.attempt_id}">Invalidate submission</button>`}
         </article>`
       }).join('')||'<p>No submissions yet.</p>'}</div>`
     const session=current
     for (const img of panel.querySelectorAll('.photo-preview img')) loadPhotoPreview(img.parentElement,session)
   }else{
-    panel.innerHTML=`<div class="row"><h3>Missions</h3>${host?'<button id="add">+ Add mission</button>':''}</div>`+
+    panel.innerHTML=`<div class="row"><h3>Missions</h3>${host&&!ended?'<button id="add">+ Add mission</button>':''}</div>`+
       missions.map((m,i)=>`<div class="item row"><strong>${i+1}</strong><div class="grow">${esc(m.title)}<br><span class="score">${m.points} pts</span>${!host&&me.invalidated.includes(m.id)?`<p class="error">Invalidated by admin</p>${invalidationNote(ownSubmissions.get(m.id))}`:''}</div>
       ${host?`<small>${players.filter(p=>p.completed.includes(m.id)).length} completed</small>`:me.completed.includes(m.id)?
         `<button class="ghost" data-view="${me.id}/${m.id}">✓ View submission</button>`:
-        `<button class="primary" data-upload="${m.id}">${icon('camera')} ${me.invalidated.includes(m.id)?'Redo task':'Add photo or video'}</button>`}</div>`).join('')
-    if(host) $('#add').onclick=()=>openForm('Add mission',field(false),'Add mission',data=>api('/'+code+'/missions',{title:data.get('mission'),points:+data.get('points')},current))
+        ended?'':`<button class="primary" data-upload="${m.id}">${icon('camera')} ${me.invalidated.includes(m.id)?'Redo task':'Add photo or video'}</button>`}</div>`).join('')
+    if(host&&!ended) $('#add').onclick=()=>openForm('Add mission',field(false),'Add mission',data=>api('/'+code+'/missions',{title:data.get('mission'),points:+data.get('points')},current))
   }
   panel.onclick=e=>{
     const b=e.target.closest('button')
@@ -207,7 +225,7 @@ function openForm(title,body,submit,save){
   formAction(modal.querySelector('form'),async data=>{
     await save(data)
     modal.close()
-    await refresh(true)
+    if(current) await refresh(true)
   })
   modal.showModal()
 }

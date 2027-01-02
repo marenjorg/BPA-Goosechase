@@ -68,5 +68,11 @@ test('Two players, host permissions, photo privacy and scoring',async t=>{
   assert.deepEqual(await call(photo,host),mp4)
   await call(photo+'/invalidate',host,{attempt:before.attempt_id},409)
   await call(upload,b,jpeg,409)
+  await call(path+'/leave',b,{})
+  await call(path,b,null,403)
+  await call(photo,b,null,403)
+  const hostAfterLeave=await call(path,host)
+  assert.equal(hostAfterLeave.players.find(player=>player.name==='Bear').score,40)
+  assert.deepEqual(await call(photo,host),mp4)
 
 })
