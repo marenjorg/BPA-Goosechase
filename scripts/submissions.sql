@@ -4,5 +4,6 @@ ALTER TABLE photos ADD COLUMN IF NOT EXISTS comment text NOT NULL DEFAULT '';
 ALTER TABLE photos ADD COLUMN IF NOT EXISTS submitted_at text;
 ALTER TABLE photos ADD COLUMN IF NOT EXISTS attempt_id text NOT NULL DEFAULT '';
 ALTER TABLE photos ADD COLUMN IF NOT EXISTS invalidated integer NOT NULL DEFAULT 0;
+ALTER TABLE photos ADD COLUMN IF NOT EXISTS invalidation_comment text NOT NULL DEFAULT '';
 GRANT UPDATE ON photos TO scout_web;
 COMMIT;

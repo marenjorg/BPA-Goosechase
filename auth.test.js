@@ -13,7 +13,7 @@ test('Cognito callback, private origin, account access and logout',async t=>{
     },
     verifier:{verify:async token=>{
       if(!['alice','bob'].includes(token)) throw Error()
-      return {sub:token,nonce,email_verified:true,exp:Date.now()/1000+3600}
+      return {sub:token,nonce,email_verified:true,exp:Date.now()/1000+24*60*60}
     }}
   })
   const server=app.listen(0,'127.0.0.1')
@@ -37,6 +37,8 @@ test('Cognito callback, private origin, account access and logout',async t=>{
   assert.equal(result.headers.get('location'),'/#signup-complete')
   const cookie=result.headers.getSetCookie().find(s=>s.includes('scout=alice'))
   assert.match(cookie,/HttpOnly; Secure; SameSite=Lax/)
+  const maxAge=Number(cookie.match(/Max-Age=(\d+)/)[1])
+  assert.ok(maxAge>=86390 && maxAge<=86400)
   const alice=cookie.split(';')[0], bob='__Host-scout=bob'
   assert.equal((await call('/api/hunts',alice,{})).status,403)
   assert.equal((await call('/api/profile',alice,{firstName:'Alice'})).status,400)
@@ -59,6 +61,25 @@ test('Cognito callback, private origin, account access and logout',async t=>{
   assert.equal((await call(path,bob,undefined,'player')).status,200)
   assert.equal((await (await call(path,alice)).json()).players[0].school,'Central High')
   assert.equal((await (await call('/api/session',bob)).json()).hunts[0].role,'player')
+  const board=await (await call(path,alice)).json()
+  const player=board.players[0].id, mission=board.missions[0].id
+  const mp4=Buffer.from('00000010667479706d70343200000000','hex')
+  const media=async (suffix,account,range,body)=>fetch(base+path+'/photos/'+suffix,{
+    method:body?'POST':'GET',
+    headers:{'X-Scout-Origin':'test',Origin:site,Cookie:account,...(range?{Range:range}:{}),
+      ...(body?{'Content-Type':'video/mp4','X-Scout-Role':'player'}:{})},
+    body
+  })
+  assert.equal((await media(mission,bob,null,mp4)).status,200)
+  const mediaPath=player+'/'+mission+'?role=host'
+  assert.equal((await media(mediaPath,bob,'bytes=0-7')).status,403)
+  assert.equal((await media(mediaPath,'','bytes=0-7')).status,401)
+  const segment=await media(mediaPath,alice,'bytes=0-7')
+  assert.equal(segment.status,206)
+  assert.equal(segment.headers.get('content-type'),'video/mp4')
+  assert.equal(segment.headers.get('content-range'),'bytes 0-7/'+mp4.length)
+  assert.deepEqual(Buffer.from(await segment.arrayBuffer()),mp4.subarray(0,8))
+  assert.equal((await media(mediaPath,alice,'bytes=100-')).status,416)
   assert.equal((await call('/auth/logout',alice,{})).status,303)
   const logout=(fetchSite)=>fetch(base+'/auth/logout',{method:'POST',redirect:'manual',
     headers:{'X-Scout-Origin':'test',Origin:'null','Sec-Fetch-Site':fetchSite,Cookie:alice}})

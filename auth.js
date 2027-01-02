@@ -51,7 +51,7 @@ function configureAuth(app, config) {
       const {id_token}=await response.json()
       const user=await verifier.verify(id_token)
       if(user.nonce!==nonce || !user.email_verified || !user.sub) return fail()
-      res.cookie(session,id_token,{...options,maxAge:Math.min(3600000,user.exp*1000-Date.now())})
+      res.cookie(session,id_token,{...options,maxAge:Math.min(24*60*60*1000,user.exp*1000-Date.now())})
       res.redirect(returnTo==='profile' ? '/#signup-complete' : '/')
     } catch { return fail() }
   })

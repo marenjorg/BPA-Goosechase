@@ -30,7 +30,7 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
   const photoColumns = db.prepare('PRAGMA table_info(photos)').all()
   for (const [name,definition] of [
     ['media_type',"TEXT NOT NULL DEFAULT 'image/jpeg'"], ['comment',"TEXT NOT NULL DEFAULT ''"],
-    ['submitted_at','TEXT'], ['attempt_id',"TEXT NOT NULL DEFAULT ''"], ['invalidated','INTEGER NOT NULL DEFAULT 0']
+    ['invalidation_comment',"TEXT NOT NULL DEFAULT ''"], ['submitted_at','TEXT'], ['attempt_id',"TEXT NOT NULL DEFAULT ''"], ['invalidated','INTEGER NOT NULL DEFAULT 0']
   ]) {
     if (!photoColumns.some(column=>column.name===name)) db.exec('ALTER TABLE photos ADD COLUMN '+name+' '+definition)
   }
@@ -119,7 +119,8 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     const hunt = await store.get('SELECT * FROM hunts WHERE code=?', req.params.code.toUpperCase())
     if (!hunt) return fail(res,'Hunt not found. Check your code.',404)
     req.hunt = hunt
-    const role=req.get('X-Scout-Role')
+    const mediaRead=req.method==='GET' && /^\/photos\/\d+\/\d+$/.test(req.path)
+    const role=req.get('X-Scout-Role') || (mediaRead && ['host','player'].includes(req.query.role) ? req.query.role : '')
     const membership=req.account && await store.get('SELECT secret FROM memberships WHERE account=? AND hunt=? AND role=?', req.account,hunt.code,role||'')
     const auth = req.account ? 'Bearer '+(membership?.secret||'') : req.get('Authorization') || ''
     req.isHost = auth === 'Bearer '+hunt.owner
@@ -152,7 +153,7 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     const {code,title} = req.hunt
     const missions = await store.all('SELECT id,title,points FROM missions WHERE hunt=? ORDER BY id', code)
     const players = await store.all('SELECT id,name,school FROM players WHERE hunt=? AND (?=1 OR id=?)', code,+req.isHost,req.player?.id||0)
-    const submissions = await store.all(`SELECT player,mission,media_type,comment,submitted_at,attempt_id,invalidated
+    const submissions = await store.all(`SELECT player,mission,media_type,comment,submitted_at,attempt_id,invalidated,invalidation_comment
       FROM photos JOIN players ON players.id=photos.player
       WHERE players.hunt=? AND (?=1 OR player=?) ORDER BY submitted_at DESC NULLS LAST, player, mission`,
       code,+req.isHost,req.player?.id||0)
@@ -214,7 +215,7 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     const args=[req.player.id,mission.id,key?null:media,kind,comment,new Date().toISOString(),attempt]
     const sql=`INSERT INTO photos(${fields}${key?',object_key':''}) VALUES(?,?,?,?,?,?,?${key?',?':''})
       ON CONFLICT(player,mission) DO UPDATE SET image=excluded.image,media_type=excluded.media_type,
-      comment=excluded.comment,submitted_at=excluded.submitted_at,attempt_id=excluded.attempt_id,invalidated=0
+      comment=excluded.comment,submitted_at=excluded.submitted_at,attempt_id=excluded.attempt_id,invalidated=0,invalidation_comment=''
       ${key?',object_key=excluded.object_key':''} WHERE photos.invalidated=1`
     const result=await store.run(sql,...args,...(key?[key]:[]))
     if (!result.changes) {
@@ -227,10 +228,14 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     if (!req.isHost) return fail(res,'Host access required.',403)
     const attempt = req.body?.attempt
     if (typeof attempt!=='string' || !/^(?:[0-9a-f]{64})?$/.test(attempt)) return fail(res,'Refresh and try again.')
-    const result=await store.run(`UPDATE photos SET invalidated=1
+    const note=req.body.invalidationComment ?? ''
+    if (typeof note!=='string' || note.trim().length>500 || note.includes(String.fromCharCode(0))) {
+      return fail(res,'Keep the reason to 500 characters or fewer.')
+    }
+    const result=await store.run(`UPDATE photos SET invalidated=1,invalidation_comment=?
       WHERE player=? AND mission=? AND attempt_id=? AND invalidated=0
       AND player IN (SELECT id FROM players WHERE hunt=?)`,
-      numericId(req.params.player),numericId(req.params.mission),attempt,req.hunt.code)
+      note.trim(),numericId(req.params.player),numericId(req.params.mission),attempt,req.hunt.code)
     if (!result.changes) return fail(res,'Submission has changed. Refresh and try again.',409)
     res.json({ok:true})
   })
@@ -238,8 +243,18 @@ function createApp(filename, auth, externalDatabase, photoStorage) {
     const photo = await store.get(`SELECT ${photoStorage?'image,object_key':'image'},media_type FROM photos JOIN players ON players.id=player
       WHERE hunt=? AND player=? AND mission=? AND (?=1 OR player=?)`, req.hunt.code,numericId(req.params.player),numericId(req.params.mission),+req.isHost,req.player?.id||0)
     if (!photo) return fail(res,'Photo unavailable.',404)
-    const bytes = photo.object_key ? await photoStorage.get(photo.object_key) : photo.image
-    res.set('X-Content-Type-Options','nosniff').type(photo.media_type).send(Buffer.from(bytes))
+    const bytes = Buffer.from(photo.object_key ? await photoStorage.get(photo.object_key) : photo.image)
+    res.set('X-Content-Type-Options','nosniff').type(photo.media_type)
+    if (photo.media_type.startsWith('video/')) {
+      res.set('Accept-Ranges','bytes')
+      const range=req.range(bytes.length)
+      if (range===-1) return res.status(416).set('Content-Range',`bytes */${bytes.length}`).end()
+      if (range?.type==='bytes' && range.length===1) {
+        const [{start,end}]=range
+        return res.status(206).set('Content-Range',`bytes ${start}-${end}/${bytes.length}`).send(bytes.subarray(start,end+1))
+      }
+    }
+    res.send(bytes)
   })
   app.use((err,req,res,next)=>{
     if (err.status===413) return fail(res,'File too large. Use a file under 12 MB.',413)

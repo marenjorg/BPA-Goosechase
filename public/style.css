@@ -108,3 +108,5 @@ textarea{font:inherit;width:100%;padding:8px}
 .home-hunts h2{margin:0}
 .hunt-link:hover h3{color:#99411f}
 @media(max-width:760px){.home-hero{min-height:0}.home-actions .primary{font-size:17px}}
+
+.home-hero .home-greeting{font-weight:700;margin:12px 0 0}

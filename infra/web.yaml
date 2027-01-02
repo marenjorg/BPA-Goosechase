@@ -69,6 +69,9 @@ Resources:
       ClientName: ScoutWeb
       UserPoolId: !Ref Users
       GenerateSecret: false
+      IdTokenValidity: 24
+      TokenValidityUnits:
+        IdToken: hours
       AllowedOAuthFlowsUserPoolClient: true
       AllowedOAuthFlows: [code]
       AllowedOAuthScopes: [openid, email]
