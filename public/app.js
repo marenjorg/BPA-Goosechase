@@ -1,7 +1,7 @@
 const $ = s => document.querySelector(s)
 const main = $('main'), modal = $('dialog')
 const paths = {
-  folder:'M3 6q0-2 2-2h5l3 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2Z',
+  home:'M3 10l9-7 9 7M5 9v12h5v-6h4v6h5V9',
   camera:'M2 9q0-2 2-2h3l2-3h6l2 3h3q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   arrow:'M4 12h16m-7-7 7 7-7 7',
   back:'M20 12H4m7-7-7 7 7 7',
@@ -16,7 +16,7 @@ const saved = ()=>local ? JSON.parse(localStorage.getItem('scout.hunts')||'[]') 
 
 const back = '<a class="back" href="#home">'+icon('back')+' Home</a>'
 const errorBox = '<p class="error" role="alert" hidden></p>'
-$('#saved').innerHTML = icon('folder')+' My hunts'
+$('#saved').innerHTML = icon('home')+' Home'
 let timer, messageTimer, view, tab, selectedPlayer, current, revision=0
 function notify(text){
   const el=$('#toast')
@@ -51,37 +51,26 @@ function formAction(form,action){
 }
 let isAdmin=false
 const canHost=()=>local || isAdmin
-function playerHome(){
-  const hunts=saved().filter(hunt=>hunt.role==='player')
-  main.innerHTML=`<div class="narrow stack">
-    <div class="row"><h1>My Hunts</h1><a href="#join" class="btn primary">Join a hunt ${icon('arrow')}</a></div>
-    <section class="card">
-      ${hunts.map(hunt=>`<a class="item row" href="#${hunt.code}/player"><div class="grow">
-        <h3>${esc(hunt.title)}</h3><small>${esc(hunt.code)}</small>
+function huntList(hunts){
+  return `<section class="home-hunts" aria-labelledby="my-hunts">
+    <div class="row"><h2 id="my-hunts">My Hunts</h2><small>${count(hunts,'hunt')}</small></div>
+    <div class="card">
+      ${hunts.map(hunt=>`<a class="item row hunt-link" href="#${hunt.code}/${hunt.role}"><div class="grow">
+        <h3>${esc(hunt.title)}</h3><small>${esc(hunt.code)} · ${hunt.role==='host'?'Hosting':'Playing'}</small>
       </div>${icon('arrow')}</a>`).join('')||'<p>Your hunts will appear here after you join one.</p>'}
-    </section>
-  </div>`
+    </div>
+  </section>`
 }
 function home(){
-  if(!canHost()) return playerHome()
-  main.innerHTML=`<section class="hero"><div>
+  const hunts=canHost()?saved():saved().filter(hunt=>hunt.role==='player')
+  main.innerHTML=`<section class="hero home-hero"><div>
     <div class="tag">${icon('camera')} Photo scavenger hunts</div>
     <h1>Find it. <br>Snap it.</h1><p>Complete missions and earn points.</p>
-  </div></section>
-  <div class="grid">
-    <section class="card"><div class="icon">${icon('camera',27)}</div>
-    <h2>Join a hunt</h2><p>Enter your teacher’s code to start playing.</p>
-    <a href="#join" class="btn primary">Join a hunt ${icon('arrow')}</a></section>
-    ${canHost()?`<section class="card"><div class="icon green">${icon('flag',27)}</div>
-    <h2>Host a hunt</h2><p>Create missions and follow your class on a live leaderboard.</p>
-    <a href="#create" class="btn">${icon('plus')} Create a hunt</a></section>`:''}
-  </div>`
-}
-function library(){
-  main.innerHTML=`<div class="narrow">${back}<h1>My hunts</h1><section class="card">
-    ${saved().map(x=>`<a class="item row" href="#${x.code}/${x.role}"><div class="grow"><h3>${esc(x.title)}</h3>
-    <p>${x.code} · ${esc(x.name||'Host')}</p></div>${icon('arrow')}</a>`).join('')||'<p>No hunts yet.</p>'}
-    </section><div class="tabs"><a class="btn primary" href="#join">Join a hunt</a>${canHost()?'<a class="btn" href="#create">Create a hunt</a>':''}</div></div>`
+    <div class="home-actions">
+      <a href="#join" class="btn primary">Join a Hunt ${icon('arrow')}</a>
+      ${canHost()?`<a href="#create" class="btn">${icon('plus')} Create a hunt</a>`:''}
+    </div>
+  </div></section>${huntList(hunts)}`
 }
 function field(remove=true){
   return `<div class="field"><label>Mission<input name="mission" placeholder="Find something red" maxlength="160" required></label>
@@ -306,7 +295,7 @@ function route(){
   current=view=null
   window.scrollTo(0,0)
   const [page,role]=location.hash.slice(1).split('/')
-  if(page==='saved') return canHost()?library():playerHome()
+  if(page==='saved') return home()
   if(page==='create' && !canHost()) return home()
   if(page==='join'||page==='create') return setup(page==='create',role)
   current=saved().find(x=>x.code===page && x.role===role)

@@ -100,3 +100,11 @@ select{font:inherit;color:inherit;padding:10px;border:1px solid var(--line);bord
 textarea{font:inherit;width:100%;padding:8px}
 .your-rank{background:#edf6df;border-radius:12px;padding-inline:12px}
 .you-label{display:inline-block;margin-left:5px;padding:2px 7px;border-radius:6px;background:var(--ink);color:white;font-size:12px}
+.home-hero{min-height:380px}
+.home-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}
+.home-actions .primary{font-size:19px;padding:16px 23px;min-height:54px}
+.home-hunts{margin-top:30px}
+.home-hunts>.row{margin-bottom:12px}
+.home-hunts h2{margin:0}
+.hunt-link:hover h3{color:#99411f}
+@media(max-width:760px){.home-hero{min-height:0}.home-actions .primary{font-size:17px}}
